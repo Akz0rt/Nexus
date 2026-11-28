@@ -106,7 +106,7 @@ router.get('/', async (req, res, next) => {
                 .filter(role => role.id !== guild.id && role.position + 1 < (guild.members.me?.roles.highest.position ?? 0))
                 .sort((a, b) => b.position - a.position)
                 .map(role => ({ id: role.id, name: role.name, position: role.position })) : [],
-            curve: { maxLevel: curve.MAX_LEVEL, prestigeExp: curve.PRESTIGE_EXP, prestigeReward: curve.PRESTIGE_REWARD }
+            curve: { expPerLevel: curve.EXP_PER_LEVEL, maxLevel: curve.MAX_LEVEL, prestigeExp: curve.PRESTIGE_EXP, prestigeReward: curve.PRESTIGE_REWARD }
         });
     } catch (error) {
         next(error);

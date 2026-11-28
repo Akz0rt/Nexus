@@ -430,7 +430,8 @@ export default function EconomyView({ guildId, revision, onOpenMember, toast }) 
                         </div>
                     )}
                     {showRules && <p className="muted small help-text">
-                        Уровни 1–{data.curve.maxLevel}: переход с уровня N стоит 5000·N опыта, награда — 100·(N−1) монет.
+                        В голосе — 60 опыта в минуту и монета каждые 2 минуты, сообщение — 1 опыт.
+                        Уровни 1–{data.curve.maxLevel}: переход с уровня N стоит {number(data.curve.expPerLevel || 10000)}·N опыта, награда — 100·(N−1) монет.
                         После {data.curve.maxLevel}-го каждые {number(data.curve.prestigeExp)} опыта — престиж ★ и {number(data.curve.prestigeReward)} монет.
                         Счёт того, кто покинул сервер, сразу обезличивается и пропадает из топа. Вернётся в течение 3 дней — всё восстановится, позже — начнёт с нуля. Через 90 дней обезличенный счёт удаляется.
                     </p>}
