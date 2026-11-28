@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const config = require('../../config');
 const AuditLogService = require('../../services/AuditLogService');
 const curve = require('./curve');
+const { CURVE_VERSION, oldTotalOf, planRebalance } = require('./rebalance');
 
 const ACCOUNTS_CONTAINER = 'economy';
 const TX_CONTAINER = 'economy_tx';
@@ -16,6 +17,16 @@ const PRESENT = 'NOT IS_STRING(c.leftAt)';
 
 const COSMOS_FIELDS = ['_rid', '_self', '_etag', '_attachments', '_ts'];
 
+/**
+ * An account not yet recalculated for levels v2 (docs/levels-v2): its level, exp and
+ * prestige are put on the new curve from its all-time exp, so a write before the
+ * recalculation never loses exp. Coins wait for the recalculation.
+ */
+function toNewCurve(doc) {
+    const totalExp = oldTotalOf(doc);
+    Object.assign(doc, curve.fromTotal(totalExp), { totalExp });
+}
+
 function blankAccount(guildId, userId) {
     const now = new Date().toISOString();
     return {
@@ -23,6 +34,7 @@ function blankAccount(guildId, userId) {
         username: null, displayName: null,
         level: 1, exp: 0, prestige: 0, totalExp: 0, money: 0,
         voiceSeconds: 0, messages: 0,
+        curveVersion: CURVE_VERSION,
         leftAt: null,
         createdAt: now, updatedAt: now
     };
@@ -197,6 +209,28 @@ class EconomyService {
         return { accounts: resources[0]?.accounts || 0, money: resources[0]?.money || 0 };
     }
 
+    /** Every account of a guild, those of people who left included (levels v2 recalculation). */
+    async allAccounts(guildId) {
+        await this.initialize();
+        const { resources } = await this.accounts.items.query({
+            query: 'SELECT * FROM c WHERE c.guildId = @guildId',
+            parameters: [{ name: '@guildId', value: guildId }]
+        }, { partitionKey: guildId }).fetchAll();
+        return resources;
+    }
+
+    /** Level and prestige rewards this bot journaled (not the imported history), by owner key. */
+    async levelRewardsPaid(guildId) {
+        await this.initialize();
+        const { resources } = await this.transactions.items.query({
+            query: "SELECT c.userId, c.amount FROM c WHERE c.guildId = @guildId AND (c.kind = 'level' OR c.kind = 'prestige') AND c.source != 'import'",
+            parameters: [{ name: '@guildId', value: guildId }]
+        }, { partitionKey: guildId }).fetchAll();
+        const paid = new Map();
+        for (const { userId, amount } of resources) paid.set(userId, (paid.get(userId) || 0) + (amount || 0));
+        return paid;
+    }
+
     async listTransactions(guildId, userId, limit = 50) {
         await this.initialize();
         const { resources } = await this.transactions.items.query({
@@ -216,6 +250,7 @@ class EconomyService {
         for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
             const raw = await this.readRaw(guildId, userId);
             const doc = raw ? { ...raw.doc } : blankAccount(guildId, userId);
+            if (doc.curveVersion !== CURVE_VERSION) toNewCurve(doc);
             const verdict = change(doc);
             if (verdict && verdict.ok === false) return verdict;
             doc.totalExp = curve.totalOf(doc.level, doc.exp, doc.prestige || 0);
@@ -274,6 +309,32 @@ class EconomyService {
             return this.transaction(guildId, userId, { ...reward, balance });
         });
         await this.addTransactions(entries);
+        return result;
+    }
+
+    /**
+     * Levels v2: recalculate one account (by the key it is stored under). The change
+     * is worked out from the freshly read doc on every retry, so a concurrent write is
+     * kept. A second run finds it migrated and does nothing.
+     * @returns {{ ok: true, account, plan } | { ok: false, code: 'already' }}
+     */
+    async rebalanceAccount(guildId, id, botPaid = 0) {
+        const result = await this.mutate(guildId, id, doc => {
+            // toNewCurve has already run, but it keeps totalExp, which is all the plan reads
+            const plan = planRebalance(doc, botPaid);
+            if (plan.skip) return { ok: false, code: 'already' };
+            Object.assign(doc, {
+                level: plan.level, exp: plan.exp, prestige: plan.prestige, money: plan.money,
+                curveVersion: CURVE_VERSION, rebalancedAt: new Date().toISOString()
+            });
+            return { plan };
+        });
+        if (!result.ok) return result;
+        if (result.plan.delta !== 0) {
+            await this.addTransactions([this.transaction(guildId, id, {
+                amount: result.plan.delta, balance: result.account.money, kind: 'rebalance', cause: 'Пересчёт наград за уровни'
+            })]);
+        }
         return result;
     }
 

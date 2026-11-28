@@ -5,6 +5,32 @@
 const assert = require('assert');
 const { oldTotalOf, legacyPaid, planRebalance, roleChanges } = require('../src/modules/economy/rebalance');
 const curve = require('../src/modules/economy/curve');
+const EconomyService = require('../src/modules/economy/EconomyService');
+
+const G = '900000000000000001';
+const docs = new Map();
+const txs = [];
+let version = 0;
+let raceOnce = null;
+EconomyService.initialize = async () => {};
+EconomyService.readRaw = async (guildId, id) => {
+    const saved = docs.get(`${guildId}:${id}`);
+    return saved ? { doc: { ...saved.doc }, etag: saved.etag } : null;
+};
+EconomyService.writeRaw = async (doc, etag) => {
+    const key = `${doc.guildId}:${doc.id}`;
+    const saved = docs.get(key);
+    if (raceOnce === doc.id) {
+        raceOnce = null;
+        docs.set(key, { doc: { ...saved.doc, money: saved.doc.money + 7 }, etag: `e${++version}` }); // a /pay in between
+        throw Object.assign(new Error('precondition'), { code: 412 });
+    }
+    if (etag ? saved?.etag !== etag : saved) throw Object.assign(new Error('race'), { code: etag ? 412 : 409 });
+    docs.set(key, { doc: { ...doc }, etag: `e${++version}` });
+};
+EconomyService.addTransactions = async entries => { txs.push(...entries); };
+const put = doc => docs.set(`${G}:${doc.id}`, { doc: { guildId: G, voiceSeconds: 0, messages: 0, ...doc }, etag: `e${++version}` });
+const stored = id => docs.get(`${G}:${id}`).doc;
 
 function maths() {
     const veteranTotal = 2500 * 84 * 83 + 308842;
@@ -38,9 +64,44 @@ function roles() {
     assert.deepStrictEqual(roleChanges(levelRoles, 1, new Set(['x'])), { add: [], remove: [] }, 'unrelated roles untouched');
 }
 
+async function applying() {
+    const veteranTotal = 2500 * 84 * 83 + 308842;
+    put({ id: 'v', userId: 'v', level: 50, exp: 1, prestige: 23, totalExp: veteranTotal, legacy: { level: 84, exp: 308842 }, money: 400000 });
+    let result = await EconomyService.rebalanceAccount(G, 'v', 0);
+    assert.ok(result.ok);
+    assert.deepStrictEqual(['level', 'prestige', 'money', 'totalExp', 'curveVersion'].map(k => stored('v')[k]), [50, 10, 273900, veteranTotal, 2]);
+    assert.deepStrictEqual(txs.map(t => [t.amount, t.balance, t.kind, t.cause]), [[-126100, 273900, 'rebalance', 'Пересчёт наград за уровни']]);
+
+    result = await EconomyService.rebalanceAccount(G, 'v', 0);
+    assert.deepStrictEqual([result.ok, result.code, txs.length], [false, 'already', 1], 'a re-run changes nothing');
+
+    // A /pay lands between the read and the write: its coins survive
+    put({ id: 'p', userId: 'p', level: 7, exp: 0, prestige: 0, totalExp: 105000, money: 3000 });
+    raceOnce = 'p';
+    await EconomyService.rebalanceAccount(G, 'p', 2100);
+    assert.strictEqual(stored('p').money, 1900 + 7);
+    assert.strictEqual(txs.at(-1).amount, -1100);
+
+    // Accounts made after the deploy are already on the new curve
+    put({ ...EconomyService.blankAccount(G, 'n'), money: 50 });
+    assert.strictEqual((await EconomyService.rebalanceAccount(G, 'n', 0)).code, 'already');
+
+    // Nothing to change: migrated, no journal entry
+    put({ id: 'z', userId: 'z', level: 1, exp: 500, prestige: 0, totalExp: 500, money: 42 });
+    const before = txs.length;
+    await EconomyService.rebalanceAccount(G, 'z', 0);
+    assert.deepStrictEqual([stored('z').curveVersion, txs.length], [2, before]);
+
+    // A write on a not-yet-migrated account keeps its all-time exp
+    put({ id: 'o', userId: 'o', level: 7, exp: 100, prestige: 0, totalExp: 105100, money: 10 });
+    await EconomyService.move(G, { id: 'o' }, 5, { kind: 'transfer', cause: 'x' });
+    assert.deepStrictEqual(['totalExp', 'level', 'money', 'curveVersion'].map(k => stored('o')[k]), [105100, 5, 15, undefined]);
+}
+
 (async () => {
     maths();
     roles();
+    await applying();
     console.log('rebalance-levels tests passed');
 })().catch(error => {
     console.error(error);
