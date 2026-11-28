@@ -6,7 +6,8 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { parseInserts } = require('../src/modules/economy/sqlDump');
-const { buildImport, normalizeEntry } = require('../src/modules/economy/legacyImport');
+const { buildImport, normalizeEntry, legacyTotal } = require('../src/modules/economy/legacyImport');
+const curve = require('../src/modules/economy/curve');
 
 const G = '900000000000000001';
 
@@ -46,10 +47,11 @@ function realDump() {
     assert.strictEqual(accounts.reduce((sum, a) => sum + a.money, 0), 2351930, 'every coin carried over');
     const byId = new Map(accounts.map(a => [a.userId, a]));
     assert.deepStrictEqual(['level', 'exp', 'prestige'].map(k => byId.get('1018946095537193022')[k]), [1, 2971, 0]);
-    assert.deepStrictEqual(['level', 'exp', 'prestige'].map(k => byId.get('232867647744770048')[k]), [26, 24427, 0]);
+    assert.deepStrictEqual(['level', 'exp', 'prestige'].map(k => byId.get('232867647744770048')[k]), [18, 119427, 0], 'old 26 + 24427 exp under the new curve');
     const veteran = byId.get('261807429883396096');
-    assert.deepStrictEqual([veteran.level, veteran.prestige, veteran.legacy.level], [50, 23, 84]);
-    assert.strictEqual(byId.get('320897026407661569').prestige, 8);
+    assert.deepStrictEqual([veteran.level, veteran.prestige, veteran.legacy.level], [50, 10, 84]);
+    const mid = byId.get('320897026407661569');
+    assert.deepStrictEqual(['level', 'exp', 'prestige'].map(k => mid[k]), ['level', 'exp', 'prestige'].map(k => curve.fromTotal(legacyTotal(mid.legacy.level, mid.legacy.exp))[k]));
     assert.ok(accounts.every(a => a.importedAt && a.guildId === G));
     // Someone not on the server is stored obfuscated, journal included
     const gone = '1004082085373427753';

@@ -1,12 +1,13 @@
 /**
- * Level curve. Levels 1–50 are the old economy bot's (so imported levels carry over
- * as is): going from level N to N+1 costs 5000·N exp, and exp starts over at each
- * level. Level 50 is the last one; after it every 500 000 exp is one more prestige.
+ * Level curve (levels v2, docs/levels-v2): going from level N to N+1 costs 10 000·N exp,
+ * and exp starts over at each level. Level 50 is the last one; after it every
+ * 500 000 exp is one more prestige. (The old bot charged 5000·N — OLD_EXP_PER_LEVEL.)
  *
  * Reaching level N pays 100·(N−1) coins, as in the old bot; each prestige pays 10 000.
  */
 
-const EXP_PER_LEVEL = 5000;
+const EXP_PER_LEVEL = 10000;
+const OLD_EXP_PER_LEVEL = 5000;
 const MAX_LEVEL = 50;
 const PRESTIGE_EXP = 500_000;
 const PRESTIGE_REWARD = 10_000;
@@ -62,6 +63,6 @@ function fromTotal(totalExp) {
 }
 
 module.exports = {
-    EXP_PER_LEVEL, MAX_LEVEL, PRESTIGE_EXP, PRESTIGE_REWARD,
+    EXP_PER_LEVEL, OLD_EXP_PER_LEVEL, MAX_LEVEL, PRESTIGE_EXP, PRESTIGE_REWARD,
     levelCost, expToReach, levelReward, totalOf, addExp, fromTotal
 };

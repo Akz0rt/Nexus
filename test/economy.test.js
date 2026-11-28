@@ -53,38 +53,37 @@ EconomyService.rekeyTransactions = async (guildId, fromId, toId) => {
 const audit = [];
 AuditLogService.log = async entry => { audit.push(entry); return entry; };
 
-function curveMatchesOldBot() {
-    assert.strictEqual(curve.levelCost(1), 5000);
-    assert.strictEqual(curve.levelCost(49), 245000);
+function curveV2() {
+    assert.strictEqual(curve.levelCost(1), 10000);
+    assert.strictEqual(curve.levelCost(49), 490000);
     assert.strictEqual(curve.levelCost(50), curve.PRESTIGE_EXP, 'at the top level the next step is a prestige');
-    assert.strictEqual(curve.expToReach(2), 5000);
-    assert.strictEqual(curve.expToReach(26), 1625000);
+    assert.strictEqual(curve.expToReach(2), 10000);
+    assert.strictEqual(curve.expToReach(6), 150000);
+    assert.strictEqual(curve.expToReach(50), 12250000);
     assert.strictEqual(curve.levelReward(2), 100);
-    assert.strictEqual(curve.levelReward(26), 2500, 'as in the old history: level 26 paid 2500');
-    // Rows from the dump keep their level and exp under the new curve
+    assert.strictEqual(curve.levelReward(26), 2500);
     assert.deepStrictEqual(curve.fromTotal(2971), { level: 1, exp: 2971, prestige: 0 });
-    assert.deepStrictEqual(curve.fromTotal(curve.expToReach(26) + 24427), { level: 26, exp: 24427, prestige: 0 });
-    // A veteran of level 84 under the old curve: 50 and prestige from the rest
+    // The old-curve veteran of level 84: 50 ★10 under the new curve
     const total = 2500 * 84 * 83 + 308842;
-    assert.deepStrictEqual(curve.fromTotal(total), { level: 50, exp: (total - curve.expToReach(50)) % 500000, prestige: 23 });
-    const step = curve.addExp({ level: 49, exp: 244990, prestige: 0 }, 500020);
+    assert.deepStrictEqual(curve.fromTotal(total), { level: 50, exp: (total - 12250000) % 500000, prestige: 10 });
+    const step = curve.addExp({ level: 49, exp: 489990, prestige: 0 }, 500020);
     assert.deepStrictEqual([step.level, step.prestige, step.exp, step.reached, step.prestiges], [50, 1, 10, [50], 1]);
     assert.strictEqual(step.rewards, 4900 + curve.PRESTIGE_REWARD);
 }
 
 async function credits() {
     const member = { id: A, displayName: 'Аня', user: { username: 'anya' } };
-    let result = await EconomyService.credit(G, member, { exp: 4990, money: 1, voiceSeconds: 60 });
+    let result = await EconomyService.credit(G, member, { exp: 9990, money: 1, voiceSeconds: 60 });
     assert.deepStrictEqual([result.account.level, result.reached], [1, []]);
     result = await EconomyService.credit(G, member, { exp: 60, money: 1, voiceSeconds: 60 });
     assert.deepStrictEqual([result.account.level, result.account.exp, result.reached], [2, 50, [2]]);
     assert.strictEqual(result.account.money, 1 + 1 + 100, 'level 2 pays 100 in the same write');
     assert.strictEqual(result.account.displayName, 'Аня');
-    assert.strictEqual(result.account.totalExp, 5050);
+    assert.strictEqual(result.account.totalExp, 10050);
     assert.deepStrictEqual(txs.map(t => [t.amount, t.balance, t.kind]), [[100, 102, 'level']]);
 
     // A big gain crosses several levels: each reward is journaled with its own balance
-    result = await EconomyService.credit(G, member, { exp: 25000 });
+    result = await EconomyService.credit(G, member, { exp: 50000 });
     assert.deepStrictEqual(result.reached, [3, 4]);
     assert.deepStrictEqual(txs.slice(-2).map(t => [t.amount, t.balance]), [[200, 302], [300, 602]]);
 
@@ -167,7 +166,7 @@ async function messagesAndLevelUps() {
 
     // Push the member to the edge of level 2: the next message levels up
     const key = `${guild.id}:${C}`;
-    docs.get(key).doc.exp = 4990;
+    docs.get(key).doc.exp = 9990;
     result = await economy.onMessage(message('и ещё одно'), 230000);
     assert.deepStrictEqual(result.reached, [2]);
     assert.ok(member.roles.cache.has('r2') && !member.roles.cache.has('r9'), 'only the roles reached');
@@ -181,7 +180,7 @@ async function messagesAndLevelUps() {
 async function leaving() {
     const guild = makeGuild();
     const member = makeMember(guild, '200000000000000077', {});
-    await EconomyService.credit(guild.id, member, { exp: 5100, money: 40 }); // level 2: one journal entry
+    await EconomyService.credit(guild.id, member, { exp: 10100, money: 40 }); // level 2: one journal entry
     const key = `${guild.id}:${member.id}`;
 
     const left = await EconomyService.markLeft(guild.id, member.id);
@@ -232,7 +231,7 @@ function settingsChecks() {
 }
 
 (async () => {
-    curveMatchesOldBot();
+    curveV2();
     await credits();
     await adjustments();
     voiceRules();
