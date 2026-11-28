@@ -410,6 +410,9 @@ class EconomyService {
         const raw = await this.readRaw(guildId, anonId);
         if (!raw || now - Date.parse(raw.doc.leftAt) > RETURN_GRACE_DAYS * DAY_MS) return null;
         const fresh = (await this.readRaw(guildId, member.id))?.doc;
+        // Either side may still be on the old curve (levels v2): put it on the new one first
+        if (raw.doc.curveVersion !== CURVE_VERSION) toNewCurve(raw.doc);
+        if (fresh && fresh.curveVersion !== CURVE_VERSION) toNewCurve(fresh);
         const next = curve.addExp({ level: raw.doc.level, exp: raw.doc.exp, prestige: raw.doc.prestige || 0 }, fresh?.totalExp || 0);
         const doc = {
             ...raw.doc, ...identityOf(member), id: member.id, userId: member.id, leftAt: null, linkable: false,

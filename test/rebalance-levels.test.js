@@ -29,6 +29,9 @@ EconomyService.writeRaw = async (doc, etag) => {
     docs.set(key, { doc: { ...doc }, etag: `e${++version}` });
 };
 EconomyService.addTransactions = async entries => { txs.push(...entries); };
+EconomyService.upsertRaw = async doc => { docs.set(`${doc.guildId}:${doc.id}`, { doc: { ...doc }, etag: `e${++version}` }); };
+EconomyService.removeRaw = async (guildId, id) => { docs.delete(`${guildId}:${id}`); };
+EconomyService.rekeyTransactions = async () => 0;
 const put = doc => docs.set(`${G}:${doc.id}`, { doc: { guildId: G, voiceSeconds: 0, messages: 0, ...doc }, etag: `e${++version}` });
 const stored = id => docs.get(`${G}:${id}`).doc;
 
@@ -96,6 +99,12 @@ async function applying() {
     put({ id: 'o', userId: 'o', level: 7, exp: 100, prestige: 0, totalExp: 105100, money: 10 });
     await EconomyService.move(G, { id: 'o' }, 5, { kind: 'transfer', cause: 'x' });
     assert.deepStrictEqual(['totalExp', 'level', 'money', 'curveVersion'].map(k => stored('o')[k]), [105100, 5, 15, undefined]);
+
+    // Left shortly before the deploy and back before the recalculation: still the same exp
+    const anon = EconomyService.returnKey(G, 'r');
+    put({ id: anon, userId: null, level: 26, exp: 24427, prestige: 0, totalExp: 1649427, money: 900, leftAt: new Date().toISOString() });
+    const back = await EconomyService.markReturned(G, { id: 'r', displayName: 'R', user: { username: 'r' } });
+    assert.deepStrictEqual([back.totalExp, back.level, back.curveVersion], [1649427, curve.fromTotal(1649427).level, undefined], 'not doubled, still to be recalculated');
 }
 
 (async () => {

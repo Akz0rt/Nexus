@@ -79,6 +79,11 @@ async function main() {
         };
     });
     const todo = rows.filter(row => !row.plan.skip);
+    // Other servers with accounts still on the old curve: each needs its own run (--guild)
+    const { resources: elsewhere } = await EconomyService.accounts.items.query(
+        'SELECT c.guildId FROM c WHERE NOT IS_DEFINED(c.curveVersion) OR c.curveVersion != 2').fetchAll();
+    const others = [...new Set(elsewhere.map(doc => doc.guildId).filter(id => id !== guildId))];
+    if (others.length) console.log(`WARNING: other servers with accounts to recalculate (run with --guild): ${others.join(', ')}`);
     const changed = todo.filter(row => row.plan.delta !== 0);
 
     console.log(`Server: ${guildId}`);
