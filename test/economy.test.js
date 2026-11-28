@@ -93,6 +93,17 @@ async function credits() {
     assert.strictEqual(result.account.money, 602 + 7 + 5);
 }
 
+async function voiceCoinEveryOtherMinute() {
+    const member = { id: '200000000000000055', displayName: 'Вика', user: { username: 'vika' } };
+    docs.set(`${G}:${member.id}`, { doc: { ...EconomyService.blankAccount(G, member.id), voiceSeconds: 90 }, etag: `e${++version}` });
+    const coins = [];
+    for (let i = 0; i < 4; i++) {
+        const result = await EconomyService.credit(G, member, { exp: 60, voiceSeconds: 60, coinEvery: 2 });
+        coins.push(result.account.money);
+    }
+    assert.deepStrictEqual(coins, [1, 1, 2, 2], 'a coin on every 2nd counted minute (minutes 2 and 4), odd seconds included');
+}
+
 async function adjustments() {
     const guild = makeGuild();
     makeMember(guild, B, {});
@@ -159,14 +170,14 @@ async function messagesAndLevelUps() {
     assert.strictEqual(await economy.onMessage(message('ок'), 101000), null, 'too short');
     assert.strictEqual(await economy.onMessage(message('привет всем', true), 101000), null, 'bots earn nothing');
     let result = await economy.onMessage(message('привет всем'), 101000);
-    assert.deepStrictEqual([result.account.exp, result.account.money, result.account.messages], [60, 1, 1]);
+    assert.deepStrictEqual([result.account.exp, result.account.money, result.account.messages], [1, 0, 1], 'a message is 1 exp, no coins');
     assert.strictEqual(await economy.onMessage(message('ещё сообщение'), 130000), null, 'once a minute');
     result = await economy.onMessage(message('ещё сообщение'), 162000);
     assert.strictEqual(result.account.messages, 2);
 
     // Push the member to the edge of level 2: the next message levels up
     const key = `${guild.id}:${C}`;
-    docs.get(key).doc.exp = 9990;
+    docs.get(key).doc.exp = 9999;
     result = await economy.onMessage(message('и ещё одно'), 230000);
     assert.deepStrictEqual(result.reached, [2]);
     assert.ok(member.roles.cache.has('r2') && !member.roles.cache.has('r9'), 'only the roles reached');
@@ -232,6 +243,7 @@ function settingsChecks() {
 
 (async () => {
     curveV2();
+    await voiceCoinEveryOtherMinute();
     await credits();
     await adjustments();
     voiceRules();

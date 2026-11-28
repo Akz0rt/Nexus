@@ -10,9 +10,11 @@ const { buildOffer } = require('./shop');
 const { describe, number } = require('./messages');
 const curve = require('./curve');
 
-// An active minute (in voice, or chatting) is worth the same
-const EXP_PER_MINUTE = 60;
-const COINS_PER_MINUTE = 1;
+// Levels v2: a counted voice minute is 60 exp, with a coin every 2nd minute;
+// a chat message is worth far less — 1 exp and no coins
+const VOICE_EXP_PER_MINUTE = 60;
+const VOICE_COIN_EVERY = 2;
+const MESSAGE_EXP = 1;
 const MESSAGE_COOLDOWN_MS = 60 * 1000;
 const MIN_MESSAGE_LENGTH = 5;
 const VOICE_TYPES = new Set([ChannelType.GuildVoice, ChannelType.GuildStageVoice]);
@@ -67,7 +69,7 @@ async function celebrate(guild, member, result, settings) {
         console.error('Economy: level-up announcement failed:', error.message || error));
 }
 
-/** A chat message: one active minute, at most once a minute. */
+/** A chat message: 1 exp, at most once a minute. */
 async function onMessage(message, now = Date.now()) {
     if (!message.guild || message.author.bot || !message.member) return null;
     if (String(message.content || '').trim().length < MIN_MESSAGE_LENGTH) return null;
@@ -76,7 +78,7 @@ async function onMessage(message, now = Date.now()) {
     const settings = (await GuildSettingsService.get(message.guild.id)).economy;
     if (!settings.enabled) return null;
     lastMessageCredit.set(key, now);
-    const result = await EconomyService.credit(message.guild.id, message.member, { exp: EXP_PER_MINUTE, money: COINS_PER_MINUTE, messages: 1 });
+    const result = await EconomyService.credit(message.guild.id, message.member, { exp: MESSAGE_EXP, messages: 1 });
     await celebrate(message.guild, message.member, result, settings);
     return result;
 }
@@ -94,7 +96,7 @@ async function voiceTick(client) {
         if (!settings.enabled) continue;
         await mapLimit(earning, async member => {
             try {
-                const result = await EconomyService.credit(guild.id, member, { exp: EXP_PER_MINUTE, money: COINS_PER_MINUTE, voiceSeconds: 60 });
+                const result = await EconomyService.credit(guild.id, member, { exp: VOICE_EXP_PER_MINUTE, voiceSeconds: 60, coinEvery: VOICE_COIN_EVERY });
                 await celebrate(guild, member, result, settings);
             } catch (error) {
                 console.error(`Economy: voice credit for ${member.id} failed:`, error.message || error);
@@ -200,7 +202,7 @@ module.exports = {
     name: 'economy',
     interactionPrefix: 'eco',
     handleInteraction,
-    EXP_PER_MINUTE,
+    EXP_PER_MINUTE: VOICE_EXP_PER_MINUTE,
     earningVoiceMembers,
     missingLevelRoles,
     levelLabel,

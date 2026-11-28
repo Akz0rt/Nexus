@@ -239,20 +239,24 @@ class EconomyService {
 
     /**
      * Activity: exp and coins (and the counters). Reaching a level or a prestige adds
-     * its reward in the same write. @returns {{ account, reached: number[], prestiges: number, rewards: number }}
+     * its reward in the same write. `coinEvery` > 0: one more coin when the counted voice
+     * minutes reach a multiple of it (decided in the same write, so restarts never lose
+     * or double one). @returns {{ account, reached: number[], prestiges: number, rewards: number }}
      */
-    async credit(guildId, member, { exp = 0, money = 0, voiceSeconds = 0, messages = 0 }) {
+    async credit(guildId, member, { exp = 0, money = 0, voiceSeconds = 0, messages = 0, coinEvery = 0 }) {
         const userId = member.id;
         const identity = identityOf(member);
         const result = await this.mutate(guildId, userId, doc => {
             const next = curve.addExp({ level: doc.level, exp: doc.exp, prestige: doc.prestige || 0 }, exp);
+            const voiceTotal = doc.voiceSeconds + voiceSeconds;
+            const voiceCoin = coinEvery > 0 && voiceSeconds > 0 && Math.floor(voiceTotal / 60) % coinEvery === 0 ? 1 : 0;
             Object.assign(doc, identity, {
                 leftAt: null, // earning, so on the server
                 level: next.level,
                 exp: next.exp,
                 prestige: next.prestige,
-                money: doc.money + money + next.rewards,
-                voiceSeconds: doc.voiceSeconds + voiceSeconds,
+                money: doc.money + money + voiceCoin + next.rewards,
+                voiceSeconds: voiceTotal,
                 messages: doc.messages + messages
             });
             return { reached: next.reached, prestiges: next.prestiges, rewards: next.rewards };
