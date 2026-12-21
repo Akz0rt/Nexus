@@ -173,7 +173,11 @@ async function refusals() {
     guild.members.me.permissions = { has: () => true };
     VAL_ROLE.mentionable = true;
     const before = sent.length;
-    channel.permissionsFor = () => ({ has: flag => flag !== PermissionFlagsBits.SendMessages });
+    // A member may not make the bot post where they cannot write themselves
+    channel.permissionsFor = target => ({ has: flag => target?.id === 'bot' || flag !== PermissionFlagsBits.SendMessages });
+    assert.strictEqual((await GameCallService.start(guild, channel, vasya, game, {}, T0 + 9 * 3600_000)).code, 'member_cannot_channel');
+    assert.strictEqual(sent.length, before);
+    channel.permissionsFor = target => ({ has: flag => target?.id !== 'bot' || flag !== PermissionFlagsBits.SendMessages });
     assert.strictEqual((await GameCallService.start(guild, channel, vasya, game, {}, T0 + 9 * 3600_000)).code, 'bot_cannot_channel');
     assert.strictEqual(sent.length, before);
     guild.roles.cache.delete(VAL);

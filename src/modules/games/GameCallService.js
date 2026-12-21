@@ -116,6 +116,11 @@ class GameCallService {
     async start(guild, channel, member, game, { comment = '', voiceChannelId = null } = {}, now = Date.now()) {
         const check = await this.check(guild, member, game, now);
         if (!check.ok) return check;
+        // The bot posts the ping for the member: only where they could write themselves
+        const own = channel.permissionsFor(member);
+        if (![PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages].every(f => own?.has(f))) {
+            return { ok: false, code: 'member_cannot_channel' };
+        }
         const perms = channel.permissionsFor(guild.members.me);
         if (![PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks].every(f => perms?.has(f))) {
             return { ok: false, code: 'bot_cannot_channel' };

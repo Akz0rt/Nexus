@@ -6,7 +6,8 @@ const { gameLabel, stamp } = require('../modules/games/card');
 const REFUSALS = {
     role_gone: 'Роли этой игры больше нет — напишите модераторам.',
     ping_blocked: 'Бот не может упомянуть эту роль — напишите модераторам.',
-    bot_cannot_channel: 'Бот не может писать в этот канал.'
+    bot_cannot_channel: 'Бот не может писать в этот канал.',
+    member_cannot_channel: 'Звать можно только в канале, где вы сами можете писать.'
 };
 
 async function usableGames(guild) {
