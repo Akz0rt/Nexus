@@ -190,20 +190,22 @@ export default function GamesTab({ guildId, revision, toast }) {
             <ul className="presets">
                 {items.map((game, index) => (
                     <li key={game.id} className="preset">
-                        <div className="preset-head" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div className="preset-head">
                             <RoleIcon role={game.role} />
-                            <strong>{game.emoji && !game.emoji.startsWith('<') ? `${game.emoji} ` : ''}{game.name}</strong>
-                            <span style={{ flex: 1 }} />
-                            <button className="btn btn-quiet" disabled={index === 0} onClick={() => move(index, -1)} aria-label={`Поднять «${game.name}»`}>↑</button>
-                            <button className="btn btn-quiet" disabled={index === items.length - 1} onClick={() => move(index, 1)} aria-label={`Опустить «${game.name}»`}>↓</button>
-                            <button className="btn btn-quiet" onClick={() => setDialog({ game })}>Изменить</button>
-                            <button className="btn btn-quiet" onClick={() => setRemoving(game)}>Удалить</button>
+                            <strong className="game-name">{game.emoji && !game.emoji.startsWith('<') ? `${game.emoji} ` : ''}{game.name}</strong>
                         </div>
                         <p className="muted small">
                             {game.description ? `${game.description} · ` : ''}пауза {game.cooldownMinutes} мин
                             {game.role && <> · у {game.role.memberCount} участников</>}
                         </p>
                         {game.problems.map(problem => <p key={problem} className="error small">{GAME_PROBLEMS[problem] || problem}</p>)}
+                        <div className="game-actions">
+                            <button className="btn btn-quiet" disabled={index === 0} onClick={() => move(index, -1)} aria-label={`Поднять «${game.name}»`}>↑</button>
+                            <button className="btn btn-quiet" disabled={index === items.length - 1} onClick={() => move(index, 1)} aria-label={`Опустить «${game.name}»`}>↓</button>
+                            <span className="game-actions-gap" />
+                            <button className="btn btn-quiet" onClick={() => setDialog({ game })}>Изменить</button>
+                            <button className="btn btn-quiet" onClick={() => setRemoving(game)}>Удалить</button>
+                        </div>
                     </li>
                 ))}
             </ul>
