@@ -213,6 +213,13 @@ async function showcase() {
     const link = id => `https://discord.com/channels/${guild.id}/${TEXT}/${id}`;
     assert.match(texts(message.payload).join('\n'),
         new RegExp(`\\*\\*Сейчас собираются:\\*\\*\\n\\[Counter-Strike 2\\]\\(${link('880000000000000002')}\\) · 2 в деле\\n\\[Valorant 5×5\\]\\(${link('880000000000000001')}\\) · только позвали`));
+    // A call in a channel not everyone can see stays off the showcase
+    const SECRET = '600000000000000009';
+    guild.channels.cache.set(SECRET, { id: SECRET, type: ChannelType.GuildText, permissionsFor: target => ({ has: () => target !== guild.roles.everyone }) });
+    open = [{ ...open[0], channelId: SECRET }, { ...open[0], id: 'c3', channelId: '600000000000000404' }];
+    await GameService.refreshShowcase(guild);
+    assert.match(texts(message.payload).join('\n'), /Сейчас никто не собирается/, 'private or deleted channel → not listed');
+    open = [{ id: 'c1', gameId: val.id, gameName: 'Valorant 5×5', channelId: TEXT, messageId: '880000000000000001', responders: [], createdAt: '2026-12-21T10:00:00.000Z' }];
     open = Array.from({ length: 7 }, (_, i) => ({ ...open[0], id: `c${i}`, createdAt: `2026-12-21T10:0${i}:00.000Z` }));
     await GameService.refreshShowcase(guild);
     assert.match(texts(message.payload).join('\n'), /и ещё 2 сбора/);

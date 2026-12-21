@@ -239,7 +239,10 @@ class GameService {
 
     /** The showcase with the open calls (set by GameCallService: it depends on this service) */
     async showcasePayload(guild, games) {
-        const calls = this.openCallsSource ? await this.openCallsSource(guild.id).catch(() => []) : [];
+        const all = this.openCallsSource ? await this.openCallsSource(guild.id).catch(() => []) : [];
+        // Only calls everyone could see anyway: a call in a private channel stays private
+        const calls = all.filter(call => guild.channels.cache.get(call.channelId)
+            ?.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel));
         return buildShowcaseMessage(games, guild, { calls });
     }
 
