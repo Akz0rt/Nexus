@@ -250,20 +250,10 @@ async function picking() {
     role(ANIME, 1);
     const member = pickMember('200000000000000002', [VAL, BOOST, ANIME]);
 
-    // Picker: current games pre-selected
-    const games = await GameService.list(guild.id);
-    const reply = card.buildPickerReply(GameService.usableGames(guild, games), member);
-    const options = reply.components[0].components[0].options.map(o => o.data);
-    assert.deepStrictEqual(options.map(o => [o.label, o.value, Boolean(o.default)]), [['Valorant', val.id, true], ['Counter-Strike 2', cs.id, false]]);
-    assert.strictEqual(options[0].description, 'Ранкед');
-    assert.strictEqual(options[0].emoji.name, '🎯');
-    assert.strictEqual(reply.components[0].components[0].data.custom_id, 'game:select:0');
-    assert.strictEqual(reply.components[0].components[0].data.min_values, 0);
-    assert.strictEqual(reply.components[0].components[0].data.max_values, 2);
-
     // Swap Valorant for CS: other roles (managed booster role too) stay, one write
     let result = await GameService.pick(guild, member, [cs.id], [val.id, cs.id]);
     assert.deepStrictEqual([result.added, result.removed], [['Counter-Strike 2'], ['Valorant']]);
+    assert.deepStrictEqual(new Set(result.held), new Set([BOOST, ANIME, CS]), 'roles after the change');
     assert.ok(member.roles.cache.has(BOOST) && member.roles.cache.has(ANIME) && member.roles.cache.has(CS) && !member.roles.cache.has(VAL));
     assert.strictEqual(member.calls, 1);
 
@@ -278,7 +268,7 @@ async function picking() {
     assert.ok(!member.roles.cache.has(VAL));
     guild.roles.cache.get(VAL).editable = true;
 
-    // 30 games → selects of 25 + 5; picking in the first never touches the second
+    // Old dropdown pickers (opened before look v2): picking in select #1 never touches select #2
     docs.clear();
     const ids = [];
     for (let i = 0; i < 30; i++) {
@@ -288,9 +278,6 @@ async function picking() {
         ids.push({ id: `g${i}`, roleId });
     }
     const many = await GameService.list(guild.id);
-    const big = card.buildPickerReply(GameService.usableGames(guild, many), member);
-    assert.deepStrictEqual(big.components.map(row => row.components[0].options.length), [25, 5]);
-    assert.strictEqual(big.components[1].components[0].data.custom_id, 'game:select:1');
     assert.deepStrictEqual(card.chunkGames(many).map(chunk => chunk.length), [25, 5]);
     const second = pickMember('200000000000000003', [ids[27].roleId]);
     await GameService.pick(guild, second, [ids[0].id], card.chunkGames(many)[0].map(g => g.id));

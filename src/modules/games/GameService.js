@@ -277,7 +277,11 @@ class GameService {
             const next = [...member.roles.cache.keys()].filter(id => !dropIds.has(id) && id !== guild.id);
             await member.roles.set([...next, ...add.map(game => game.roleId)], 'Игровые роли');
         }
-        return { ok: true, added: add.map(game => game.name), removed: drop.map(game => game.name) };
+        // held: the member's roles after this change (the cached member may update later)
+        const dropIds = new Set(drop.map(game => game.roleId));
+        const held = [...member.roles.cache.keys()].filter(id => !dropIds.has(id));
+        for (const game of add) if (!held.includes(game.roleId)) held.push(game.roleId);
+        return { ok: true, added: add.map(game => game.name), removed: drop.map(game => game.name), held };
     }
 }
 

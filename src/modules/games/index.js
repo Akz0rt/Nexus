@@ -2,7 +2,7 @@ const cron = require('node-cron');
 const { MessageFlags } = require('discord.js');
 const GameService = require('./GameService');
 const GameCallService = require('./GameCallService');
-const { buildPickerReply, chunkGames } = require('./card');
+const { buildPickerPage, chunkGames } = require('./card');
 
 const MISSING_PERMISSIONS = 50013;
 const ephemeral = content => ({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
@@ -27,12 +27,47 @@ function serial(key, task) {
     return run;
 }
 
+async function usableOf(guild) {
+    return GameService.usableGames(guild, await GameService.list(guild.id));
+}
+
 async function openPicker(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const member = await memberOf(interaction);
-    const games = GameService.usableGames(interaction.guild, await GameService.list(interaction.guild.id));
+    const games = await usableOf(interaction.guild);
     if (games.length === 0) return interaction.editReply({ content: 'Игр пока нет.', allowedMentions: { parse: [] } });
-    await interaction.editReply(buildPickerReply(games, member));
+    await interaction.editReply(buildPickerPage(games, member, 0).payload);
+}
+
+async function showPage(interaction, page) {
+    await interaction.deferUpdate();
+    const member = await memberOf(interaction);
+    await interaction.editReply(buildPickerPage(await usableOf(interaction.guild), member, page).payload);
+}
+
+/** «Взять» / «✓ Есть» on a picker card: that one game's role, then the page again */
+async function toggleGame(interaction, gameId, page) {
+    await interaction.deferUpdate();
+    const guild = interaction.guild;
+    const member = await memberOf(interaction);
+    const games = await usableOf(guild);
+    const game = games.find(g => g.id === gameId);
+    let view = member;
+    let notice = null;
+    if (!game) {
+        notice = 'Этой игры больше нет.';
+    } else {
+        try {
+            const has = member.roles.cache.has(game.roleId);
+            const result = await GameService.pick(guild, member, has ? [] : [game.id], [game.id]);
+            view = { guild, roles: { cache: new Set(result.held) } };
+        } catch (error) {
+            if (error.code !== MISSING_PERMISSIONS) throw error;
+            notice = 'Бот не может выдавать эту роль — напишите модераторам.';
+        }
+    }
+    await interaction.editReply(buildPickerPage(games, view, page).payload);
+    if (notice) await interaction.followUp(ephemeral(notice));
 }
 
 async function submitPick(interaction, index) {
@@ -86,12 +121,17 @@ async function close(interaction, callId) {
     });
 }
 
-// game:pick | game:select:<n> | game:join:<callId> | game:close:<callId>
+// game:pick | game:page:<n> | game:toggle:<gameId>:<page> | game:select:<n> (pickers opened before look v2) | game:join:<callId> | game:close:<callId>
 async function handleInteraction(interaction) {
     if (!interaction.guild) return;
     const [, action, arg] = String(interaction.customId).split(':');
     if (action === 'pick' && interaction.isButton()) return openPicker(interaction);
     if (action === 'select' && interaction.isStringSelectMenu()) return submitPick(interaction, Number(arg) || 0);
+    if (action === 'page' && interaction.isButton()) return showPage(interaction, Number(arg) || 0);
+    if (action === 'toggle' && arg && interaction.isButton()) {
+        const [, , gameId, page] = String(interaction.customId).split(':');
+        return toggleGame(interaction, gameId, Number(page) || 0);
+    }
     if (action === 'join' && arg && interaction.isButton()) return join(interaction, arg);
     if (action === 'close' && arg && interaction.isButton()) return close(interaction, arg);
 }

@@ -1,6 +1,6 @@
 const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, MediaGalleryBuilder, MessageFlags,
-    SeparatorBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, TextDisplayBuilder
+    SeparatorBuilder, TextDisplayBuilder
 } = require('discord.js');
 
 const BRAND = 0x2ec4ff;
@@ -68,29 +68,43 @@ function buildShowcaseMessage(games, guild) {
     return { components: [container], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 
-/** Ephemeral picker: one multi-select per 25 games, the member's games pre-selected */
-function buildPickerReply(games, member) {
-    const components = chunkGames(games).map((chunk, index) => new ActionRowBuilder().addComponents(
-        new StringSelectMenuBuilder()
-            .setCustomId(`game:select:${index}`)
-            .setPlaceholder('Выберите игры')
-            .setMinValues(0)
-            .setMaxValues(chunk.length)
-            .addOptions(chunk.map(game => {
-                const option = new StringSelectMenuOptionBuilder()
-                    .setLabel(game.name.slice(0, 100))
-                    .setValue(game.id)
-                    .setDefault(member.roles.cache.has(game.roleId));
-                if (game.description) option.setDescription(game.description.slice(0, 100));
-                if (game.emoji) option.setEmoji(game.emoji);
-                return option;
-            }))
-    ));
-    return {
-        content: 'Отметьте свои игры. Галочки уже стоят у тех, что у вас есть.',
-        components,
-        allowedMentions: { parse: [] }
-    };
+const PICKER_PAGE_SIZE = 6; // a game is ~5 components, Discord allows 40 per message
+
+/**
+ * The picker (ephemeral): a card per game — name, description, role icon — with a
+ * «Взять» / «✓ Есть» toggle; 6 games a page. page is clamped to the existing pages.
+ */
+function buildPickerPage(games, member, page = 0) {
+    const pages = Math.max(1, Math.ceil(games.length / PICKER_PAGE_SIZE));
+    const current = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const container = new ContainerBuilder()
+        .setAccentColor(BRAND)
+        .addTextDisplayComponents(t => t.setContent('### Выбор игр\n-# «Взять» — роль выдаётся сразу, «✓ Есть» — снять'));
+    for (const game of games.slice(current * PICKER_PAGE_SIZE, (current + 1) * PICKER_PAGE_SIZE)) {
+        const text = `**${game.name}**${game.description ? `\n${game.description}` : ''}`;
+        const icon = iconOf(member.guild, game);
+        if (icon) {
+            container.addSectionComponents(section => section
+                .addTextDisplayComponents(t => t.setContent(text))
+                .setThumbnailAccessory(thumb => thumb.setURL(icon).setDescription(game.name.slice(0, 256))));
+        } else {
+            container.addTextDisplayComponents(t => t.setContent(text));
+        }
+        const held = member.roles.cache.has(game.roleId);
+        container.addActionRowComponents(row => row.setComponents(new ButtonBuilder()
+            .setCustomId(`game:toggle:${game.id}:${current}`)
+            .setLabel(held ? '✓ Есть' : 'Взять')
+            .setStyle(held ? ButtonStyle.Success : ButtonStyle.Secondary)));
+    }
+    const components = [container];
+    if (pages > 1) {
+        components.push(new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId(`game:page:${Math.max(0, current - 1)}:b`).setLabel('← Назад').setStyle(ButtonStyle.Secondary).setDisabled(current === 0),
+            new ButtonBuilder().setCustomId('game:page:info').setLabel(`${current + 1} / ${pages}`).setStyle(ButtonStyle.Secondary).setDisabled(true),
+            new ButtonBuilder().setCustomId(`game:page:${Math.min(pages - 1, current + 1)}:n`).setLabel('Далее →').setStyle(ButtonStyle.Secondary).setDisabled(current === pages - 1)
+        ));
+    }
+    return { payload: { components, flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } }, page: current, pages };
 }
 
 const SHOWN_RESPONDERS = 30;
@@ -145,4 +159,4 @@ function buildCallMessage(call, guild, { ping = false } = {}) {
     };
 }
 
-module.exports = { BRAND, ICON_SIZE, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildPickerReply, buildCallMessage, stamp };
+module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, stamp };

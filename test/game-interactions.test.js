@@ -3,7 +3,8 @@
 // games, «Я в деле» / «Закрыть» update the card, /play suggests games and explains refusals.
 
 const assert = require('assert');
-const { ChannelType, Collection, PermissionFlagsBits } = require('discord.js');
+const { ChannelType, Collection, MessageFlags, PermissionFlagsBits } = require('discord.js');
+const card = require('../src/modules/games/card');
 
 const AuditLogService = require('../src/services/AuditLogService');
 const GameService = require('../src/modules/games/GameService');
@@ -59,10 +60,11 @@ const channel = {
 guild.channels.cache.set(TEXT, channel);
 guild.channels.cache.set(VOICE, { id: VOICE, name: 'Игровая-2', type: ChannelType.GuildVoice, members: new Collection() });
 for (const id of [VAL, CS]) {
-    guild.roles.cache.set(id, { id, name: '', position: 1, managed: false, editable: true, mentionable: true, color: 0, permissions: { has: () => false }, iconURL: () => null });
+    guild.roles.cache.set(id, { id, name: '', position: 1, managed: false, editable: true, mentionable: true, color: 0, permissions: { has: () => false }, iconURL: ({ size } = {}) => `https://cdn/${id}.png?${size}` });
 }
 function member(id, roleIds) {
     const m = makeMember(guild, id, { roleIds });
+    m.guild = guild;
     m.roles.cache = new Collection(roleIds.map(rid => [rid, guild.roles.cache.get(rid)]));
     m.roles.set = async ids => { m.roles.cache = new Collection(ids.map(rid => [rid, guild.roles.cache.get(rid) || { id: rid }])); };
     return m;
@@ -110,6 +112,20 @@ const select = (user, values, shownIds, index = 0) => interaction(user, {
     component: { options: shownIds.map(value => ({ value })) }
 });
 
+const plain = c => (typeof c?.toJSON === 'function' ? c.toJSON() : c);
+function walk(node, out = []) {
+    node = plain(node);
+    if (!node || typeof node !== 'object') return out;
+    if (node.type) out.push(node);
+    for (const child of node.components || []) walk(child, out);
+    if (node.accessory) walk(node.accessory, out);
+    return out;
+}
+const flat = payload => (payload.components || []).flatMap(c => walk(c));
+const sections = payload => flat(payload).filter(c => c.type === 9);
+const buttonsIn = payload => flat(payload).filter(c => c.type === 2);
+const toggles = payload => buttonsIn(payload).filter(b => String(b.custom_id).startsWith('game:toggle:'));
+
 let val;
 let cs;
 
@@ -126,8 +142,46 @@ async function picker() {
     i = interaction(vasya, { customId: 'game:pick' });
     await gamesModule.handleInteraction(i);
     assert.strictEqual(i.log[0].kind, 'deferReply', 'answers within 3 s');
-    assert.ok(i.log[0].payload.flags, 'ephemeral');
-    assert.strictEqual(i.last().components[0].components[0].data.custom_id, 'game:select:0');
+    assert.ok(i.log[0].payload.flags & MessageFlags.Ephemeral, 'ephemeral');
+    assert.ok(i.last().flags & MessageFlags.IsComponentsV2, 'card picker');
+    assert.deepStrictEqual(sections(i.last()).map(sec => [sec.components[0].content, sec.accessory.media.url]), [
+        ['**Valorant**', `https://cdn/${VAL}.png?256`], ['**Counter-Strike 2**', `https://cdn/${CS}.png?256`]
+    ]);
+    assert.deepStrictEqual(toggles(i.last()).map(b => [b.custom_id, b.label, b.style]), [
+        [`game:toggle:${val.id}:0`, '✓ Есть', 3], [`game:toggle:${cs.id}:0`, 'Взять', 2]
+    ]);
+    assert.ok(!buttonsIn(i.last()).some(b => String(b.custom_id).startsWith('game:page')), 'one page → no navigation');
+
+    // A toggle gives or takes that one role at once and re-renders the page
+    i = interaction(vasya, { customId: `game:toggle:${cs.id}:0` });
+    await gamesModule.handleInteraction(i);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
+    assert.ok(vasya.roles.cache.has(CS) && vasya.roles.cache.has(VAL));
+    assert.strictEqual(toggles(i.last())[1].label, '✓ Есть');
+    i = interaction(vasya, { customId: `game:toggle:${cs.id}:0` });
+    await gamesModule.handleInteraction(i);
+    assert.ok(!vasya.roles.cache.has(CS));
+    assert.strictEqual(toggles(i.last())[1].label, 'Взять');
+
+    // A game deleted meanwhile
+    i = interaction(vasya, { customId: 'game:toggle:nope:0' });
+    await gamesModule.handleInteraction(i);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply', 'followUp']);
+    assert.strictEqual(i.last().content, 'Этой игры больше нет.');
+
+    // The bot lost the right to give the role
+    const set = vasya.roles.set;
+    vasya.roles.set = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    i = interaction(vasya, { customId: `game:toggle:${cs.id}:0` });
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.last().content, 'Бот не может выдавать эту роль — напишите модераторам.');
+    vasya.roles.set = set;
+
+    // Page out of range (catalog shrank) → last page
+    i = interaction(vasya, { customId: 'game:page:5:n' });
+    await gamesModule.handleInteraction(i);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
+    assert.strictEqual(sections(i.last()).length, 2);
 
     i = select(vasya, [cs.id], [val.id, cs.id]);
     await gamesModule.handleInteraction(i);
@@ -154,6 +208,31 @@ async function picker() {
     await GameService.remove(guild.id, 'g-dl');
     guild.roles.cache.delete(DL);
     vasya.roles.cache.delete(DL);
+}
+
+async function pages() {
+    const many = [];
+    for (let i = 0; i < 15; i++) {
+        const roleId = `53000000000000${String(i).padStart(4, '0')}`;
+        guild.roles.cache.set(roleId, { ...guild.roles.cache.get(VAL), id: roleId, iconURL: i === 7 ? () => null : guild.roles.cache.get(VAL).iconURL });
+        many.push({ id: `p${i}`, guildId: guild.id, kind: 'game', roleId, name: `Игра ${i}`, emoji: '', description: i === 0 ? 'Описание' : '', order: i });
+    }
+    const first = card.buildPickerPage(many, vasya, 0);
+    assert.deepStrictEqual([first.page, first.pages], [0, 3]);
+    assert.strictEqual(card.PICKER_PAGE_SIZE, 6);
+    assert.strictEqual(sections(first.payload).length, 6);
+    assert.strictEqual(sections(first.payload)[0].components[0].content, '**Игра 0**\nОписание');
+    const nav = buttonsIn(first.payload).filter(b => String(b.custom_id).startsWith('game:page'));
+    assert.deepStrictEqual(nav.map(b => [b.label, Boolean(b.disabled)]), [['← Назад', true], ['1 / 3', true], ['Далее →', false]]);
+    const second = card.buildPickerPage(many, vasya, 1);
+    // game 7 has no icon: a text block instead of a section, still with its toggle
+    assert.strictEqual(sections(second.payload).length, 5);
+    assert.strictEqual(toggles(second.payload).length, 6);
+    const last = card.buildPickerPage(many, vasya, 9);
+    assert.deepStrictEqual([last.page, toggles(last.payload).length], [2, 3]);
+    assert.deepStrictEqual(buttonsIn(last.payload).filter(b => String(b.custom_id).startsWith('game:page')).map(b => Boolean(b.disabled)), [false, true, true]);
+    for (const p of [0, 1, 2]) assert.ok(card.countComponents(card.buildPickerPage(many, vasya, p).payload) <= 40);
+    for (const g of many) guild.roles.cache.delete(g.roleId);
 }
 
 async function autocomplete() {
@@ -251,6 +330,7 @@ async function refusals() {
     assert.strictEqual(gamesModule.interactionPrefix, 'game');
     assert.ok(play.data.toJSON().options.find(o => o.name === 'игра').autocomplete);
     await picker();
+    await pages();
     await autocomplete();
     const call = await calling();
     await buttons(call);
