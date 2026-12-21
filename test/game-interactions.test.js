@@ -124,6 +124,7 @@ function walk(node, out = []) {
 const flat = payload => (payload.components || []).flatMap(c => walk(c));
 const sections = payload => flat(payload).filter(c => c.type === 9);
 const buttonsIn = payload => flat(payload).filter(c => c.type === 2);
+const cardText = payload => flat(payload).filter(c => c.type === 10).map(c => c.content).join('\n');
 const toggles = payload => buttonsIn(payload).filter(b => String(b.custom_id).startsWith('game:toggle:'));
 
 let val;
@@ -278,7 +279,7 @@ async function buttons(call) {
     let i = interaction(petya, { customId: `game:join:${call.id}` });
     await gamesModule.handleInteraction(i);
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply', 'followUp']);
-    assert.strictEqual(i.log[1].payload.embeds[0].data.fields.at(-1).name, 'Откликнулись · 1');
+    assert.match(cardText(i.log[1].payload), /\*\*В деле · 1\*\*/);
     assert.strictEqual(i.last().content, 'Вы в деле — вы в списке откликнувшихся. Нажмите ещё раз, чтобы выйти.');
 
     i = interaction(petya, { customId: `game:join:${call.id}` });
@@ -292,7 +293,7 @@ async function buttons(call) {
     i = interaction(vasya, { customId: `game:close:${call.id}` });
     await gamesModule.handleInteraction(i);
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
-    assert.deepStrictEqual(i.log[1].payload.components, []);
+    assert.deepStrictEqual(buttonsIn(i.log[1].payload), []);
 
     i = interaction(petya, { customId: `game:join:${call.id}` });
     await gamesModule.handleInteraction(i);
@@ -309,7 +310,7 @@ async function concurrentJoins() {
     slow.editReply = async payload => { await new Promise(res => setTimeout(res, 30)); order.push(payload); };
     fast.editReply = async payload => { order.push(payload); };
     await Promise.all([gamesModule.handleInteraction(slow), new Promise(res => setTimeout(res, 5)).then(() => gamesModule.handleInteraction(fast))]);
-    assert.strictEqual(order.at(-1).embeds[0].data.fields.at(-1).name, 'Откликнулись · 2', 'the card that lands last shows both');
+    assert.match(cardText(order.at(-1)), /\*\*В деле · 2\*\*/, 'the card that lands last shows both');
 }
 
 async function refusals() {

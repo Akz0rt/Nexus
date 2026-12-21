@@ -113,12 +113,13 @@ function stamp(iso, style) {
     return `<t:${Math.floor(Date.parse(iso) / 1000)}:${style}>`;
 }
 
+/** A /play card sent before look v2 (embed format); kept so open old cards still edit cleanly */
 /**
- * A /play card. The ping is in the content, next to the game name (the role itself has no
+ * Legacy /play card. The ping is in the content, next to the game name (the role itself has no
  * name), so the chat line and the push notification say which game. Only the first send
  * pings; edits never do.
  */
-function buildCallMessage(call, guild, { ping = false } = {}) {
+function buildLegacyCallMessage(call, guild, { ping = false } = {}) {
     const role = guild.roles.cache.get(call.roleId);
     const emoji = call.gameEmoji ? `${call.gameEmoji} ` : '';
     const open = call.status === 'open';
@@ -159,4 +160,62 @@ function buildCallMessage(call, guild, { ping = false } = {}) {
     };
 }
 
-module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, stamp };
+function callButtons(call, guild) {
+    const buttons = [new ButtonBuilder().setCustomId(`game:join:${call.id}`).setLabel('Я в деле').setStyle(ButtonStyle.Success)];
+    if (call.voiceChannelId) {
+        buttons.push(new ButtonBuilder()
+            .setLabel('Зайти в голос')
+            .setEmoji('🔊')
+            .setStyle(ButtonStyle.Link)
+            .setURL(`https://discord.com/channels/${guild.id}/${call.voiceChannelId}`));
+    }
+    buttons.push(new ButtonBuilder().setCustomId(`game:close:${call.id}`).setLabel('Закрыть').setStyle(ButtonStyle.Secondary));
+    return buttons;
+}
+
+/**
+ * A /play card (look v2). The ping line comes first, outside the frame, with the game name
+ * (the role itself has no name), so the chat and the push notification say which game.
+ * Only the first send pings; edits never do.
+ */
+function buildCallMessage(call, guild, { ping = false } = {}) {
+    const role = guild.roles.cache.get(call.roleId);
+    const emoji = call.gameEmoji ? `${call.gameEmoji} ` : '';
+    const open = call.status === 'open';
+    const lines = [`## ${emoji}${call.gameName}`, `<@${call.callerId}> собирает игру`];
+    if (call.comment) lines.push(`*«${call.comment.replace(/\n/g, ' ').replace(/\*/g, '')}»*`);
+    const meta = [];
+    if (call.voiceChannelId) meta.push(`🔊 <#${call.voiceChannelId}>`);
+    meta.push(open ? `закроется ${stamp(call.closesAt, 'R')}` : 'Сбор закрыт');
+    lines.push(`-# ${meta.join(' · ')}`);
+
+    const responders = call.responders || [];
+    const shown = responders.slice(0, SHOWN_RESPONDERS).map(id => `<@${id}>`).join(', ');
+    const more = responders.length > SHOWN_RESPONDERS ? ` и ещё ${responders.length - SHOWN_RESPONDERS}` : '';
+    const who = responders.length ? `**В деле · ${responders.length}** ${shown}${more}` : '**В деле · 0** — пока никого';
+
+    const icon = iconOf(guild, call);
+    const container = new ContainerBuilder().setAccentColor(role?.color || BRAND);
+    if (icon) {
+        container.addSectionComponents(section => section
+            .addTextDisplayComponents(t => t.setContent(lines.join('\n')))
+            .setThumbnailAccessory(thumb => thumb.setURL(icon).setDescription(call.gameName.slice(0, 256))));
+    } else {
+        container.addTextDisplayComponents(t => t.setContent(lines.join('\n')));
+    }
+    container
+        .addSeparatorComponents(sep => sep)
+        .addTextDisplayComponents(t => t.setContent(who));
+    if (open) container.addActionRowComponents(row => row.setComponents(callButtons(call, guild)));
+
+    return {
+        components: [
+            new TextDisplayBuilder().setContent(`<@&${call.roleId}> ${emoji}**${call.gameName}** — зовёт <@${call.callerId}>`),
+            container
+        ],
+        flags: MessageFlags.IsComponentsV2,
+        allowedMentions: ping ? { roles: [call.roleId] } : { parse: [] }
+    };
+}
+
+module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, buildLegacyCallMessage, stamp };

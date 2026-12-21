@@ -4,7 +4,7 @@
 // name; «Я в деле» survives a concurrent click; overdue cards close after a restart.
 
 const assert = require('assert');
-const { ChannelType, Collection, PermissionFlagsBits } = require('discord.js');
+const { ChannelType, Collection, MessageFlags, PermissionFlagsBits } = require('discord.js');
 
 const GameService = require('../src/modules/games/GameService');
 const GameCallService = require('../src/modules/games/GameCallService');
@@ -80,6 +80,19 @@ const managerNoRole = makeMember(guild, MANAGER_NO_ROLE, { perms: manageRoles })
 const mod = makeMember(guild, MOD, {});
 const client = { guilds: { cache: new Collection([[guild.id, guild]]) } };
 
+const plain = c => (typeof c?.toJSON === 'function' ? c.toJSON() : c);
+function walk(node, out = []) {
+    node = plain(node);
+    if (!node || typeof node !== 'object') return out;
+    if (node.type) out.push(node);
+    for (const child of node.components || []) walk(child, out);
+    if (node.accessory) walk(node.accessory, out);
+    return out;
+}
+const flat = payload => (payload.components || []).flatMap(c => walk(c));
+const buttons = payload => flat(payload).filter(c => c.type === 2);
+const textOf = payload => flat(payload).filter(c => c.type === 10).map(c => c.content).join('\n');
+
 const game = { id: 'g-val', guildId: guild.id, kind: 'game', roleId: VAL, name: 'Valorant', emoji: '🎯', description: '', order: 0, cooldownMinutes: 20 };
 
 async function calling() {
@@ -89,20 +102,29 @@ async function calling() {
     let r = await GameCallService.start(guild, channel, vasya, game, { comment: 'Нужно двое', voiceChannelId: VOICE }, T0);
     assert.ok(r.ok);
     const payload = sent.at(-1);
-    assert.strictEqual(payload.content, `<@&${VAL}> 🎯 **Valorant** — зовёт <@${VASYA}>`);
+    assert.strictEqual(r.call.format, 'v2');
+    assert.ok(payload.flags & MessageFlags.IsComponentsV2);
+    assert.strictEqual(payload.content, undefined);
+    // The ping line: first, outside the frame, with the game name
+    assert.deepStrictEqual(plain(payload.components[0]), { type: 10, content: `<@&${VAL}> 🎯 **Valorant** — зовёт <@${VASYA}>` });
     assert.deepStrictEqual(payload.allowedMentions, { roles: [VAL] });
-    const embed = payload.embeds[0].data;
-    assert.strictEqual(embed.title, 'Valorant');
-    assert.match(embed.description, new RegExp(`<@${VASYA}> собирает игру`));
-    assert.match(embed.description, /> Нужно двое/);
-    assert.deepStrictEqual(embed.fields.map(f => [f.name, f.value]), [['Голос', `<#${VOICE}>`], ['Откликнулись · 0', 'пока никого']]);
-    assert.strictEqual(embed.thumbnail.url, 'https://cdn/val.png');
-    assert.strictEqual(embed.color, 0xff4655);
-    const buttons = payload.components[0].components.map(b => b.data);
-    assert.deepStrictEqual(buttons.map(b => b.label), ['Я в деле', 'Зайти в голос', 'Закрыть']);
-    assert.strictEqual(buttons[0].custom_id, `game:join:${r.call.id}`);
-    assert.strictEqual(buttons[1].url, `https://discord.com/channels/${guild.id}/${VOICE}`);
-    assert.strictEqual(buttons[2].custom_id, `game:close:${r.call.id}`);
+    const frame = plain(payload.components[1]);
+    assert.strictEqual(frame.type, 17);
+    assert.strictEqual(frame.accent_color, 0xff4655);
+    const head = frame.components[0];
+    assert.strictEqual(head.type, 9);
+    assert.strictEqual(head.accessory.media.url, 'https://cdn/val.png');
+    const headText = head.components.map(c => c.content).join('\n');
+    assert.match(headText, /^## 🎯 Valorant\n/);
+    assert.match(headText, new RegExp(`<@${VASYA}> собирает игру`));
+    assert.match(headText, /\*«Нужно двое»\*/);
+    assert.match(headText, new RegExp(`-# 🔊 <#${VOICE}> · закроется <t:\\d+:R>`));
+    assert.match(textOf(payload), /\*\*В деле · 0\*\* — пока никого/);
+    const btns = buttons(payload);
+    assert.deepStrictEqual(btns.map(b => b.label), ['Я в деле', 'Зайти в голос', 'Закрыть']);
+    assert.strictEqual(btns[0].custom_id, `game:join:${r.call.id}`);
+    assert.strictEqual(btns[1].url, `https://discord.com/channels/${guild.id}/${VOICE}`);
+    assert.strictEqual(btns[2].custom_id, `game:close:${r.call.id}`);
     assert.strictEqual(r.call.closesAt, new Date(T0 + GameCallService.CALL_OPEN_MS).toISOString());
     assert.strictEqual(GameCallService.CALL_OPEN_MS, 2 * 60 * 60 * 1000);
 
@@ -116,8 +138,8 @@ async function calling() {
 
     // No voice → no link button
     r = await GameCallService.start(guild, channel, vasya, game, {}, T0 + 21 * 60_000);
-    assert.deepStrictEqual(sent.at(-1).components[0].components.map(b => b.data.label), ['Я в деле', 'Закрыть']);
-    assert.strictEqual(sent.at(-1).embeds[0].data.fields.length, 1);
+    assert.deepStrictEqual(buttons(sent.at(-1)).map(b => b.label), ['Я в деле', 'Закрыть']);
+    assert.doesNotMatch(textOf(sent.at(-1)), /🔊/);
     return r.call;
 }
 
@@ -135,8 +157,7 @@ async function responders(call) {
     // The card shows them; edits never ping
     const view = GameCallService.buildCard(guild, res.call);
     assert.deepStrictEqual(view.allowedMentions, { parse: [] });
-    assert.strictEqual(view.embeds[0].data.fields.at(-1).name, 'Откликнулись · 1');
-    assert.strictEqual(view.embeds[0].data.fields.at(-1).value, `<@${KOLYA}>`);
+    assert.match(textOf(view), new RegExp(`\\*\\*В деле · 1\\*\\* <@${KOLYA}>`));
 }
 
 async function closing(call) {
@@ -146,8 +167,9 @@ async function closing(call) {
     assert.ok(res.ok);
     const message = messages.get(call.messageId);
     const last = message.edits.at(-1);
-    assert.deepStrictEqual(last.components, []);
-    assert.strictEqual(last.embeds[0].data.footer.text, 'Сбор закрыт');
+    assert.deepStrictEqual(buttons(last), [], 'no buttons on a closed card');
+    assert.match(textOf(last), /-# Сбор закрыт/);
+    assert.doesNotMatch(textOf(last), /закроется/);
     assert.deepStrictEqual(last.allowedMentions, { parse: [] });
     assert.strictEqual((await GameCallService.toggleJoin(guild.id, call.id, PETYA)).code, 'call_closed');
 }
@@ -159,11 +181,30 @@ async function afterRestart() {
     assert.strictEqual((await GameCallService.toggleJoin(guild.id, r.call.id, PETYA, T0 + 4 * 3600_000)).code, 'call_closed');
     assert.strictEqual(await GameCallService.closeDue(client, T0 + 4 * 3600_000), 1);
     assert.strictEqual(calls.get(r.call.id).doc.status, 'closed');
-    assert.deepStrictEqual(messages.get(r.call.messageId).edits.at(-1).components, []);
+    assert.deepStrictEqual(buttons(messages.get(r.call.messageId).edits.at(-1)), []);
     // The card message was deleted by hand: still closed, no throw
     const r2 = await GameCallService.start(guild, channel, manager, game, {}, T0 + 5 * 3600_000);
     messages.delete(r2.call.messageId);
     assert.strictEqual(await GameCallService.closeDue(client, T0 + 8 * 3600_000), 1);
+}
+
+async function legacyCards() {
+    // A card sent before look v2 (no format) keeps its old look on every edit
+    const id = 'legacy-1';
+    const message = await channel.send({ content: 'old' });
+    calls.set(id, { doc: {
+        id, guildId: guild.id, kind: 'call', gameId: game.id, gameName: 'Valorant', gameEmoji: '🎯', roleId: VAL, channelId: TEXT,
+        messageId: message.id, callerId: VASYA, comment: '', voiceChannelId: null, responders: [], status: 'open',
+        createdAt: new Date(T0 - 10 * 3600_000).toISOString(), closesAt: new Date(T0 - 8 * 3600_000).toISOString()
+    }, etag: 'legacy' });
+    const joined = await GameCallService.toggleJoin(guild.id, id, PETYA, T0 - 9 * 3600_000);
+    const legacy = GameCallService.buildCard(guild, joined.call);
+    assert.ok(legacy.embeds?.length, 'old format: embed');
+    assert.ok(!(legacy.flags & MessageFlags.IsComponentsV2));
+    await GameCallService.closeDue(client, T0 + 13 * 3600_000);
+    const closed = messages.get(message.id).edits.at(-1);
+    assert.ok(closed.embeds?.length && !(closed.flags & MessageFlags.IsComponentsV2));
+    assert.deepStrictEqual(closed.components, []);
 }
 
 async function refusals() {
@@ -193,6 +234,7 @@ async function refusals() {
     await responders(call);
     await closing(call);
     await afterRestart();
+    await legacyCards();
     await refusals();
     assert.ok(GameService, 'loads with the catalog');
     console.log('game-calls: ok');

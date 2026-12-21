@@ -3,12 +3,13 @@ const crypto = require('node:crypto');
 const { PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
 const GameService = require('./GameService');
-const { buildCallMessage } = require('./card');
+const { buildCallMessage, buildLegacyCallMessage } = require('./card');
 
 const CONTAINER = 'game_calls';
 const CALL_TTL_SECONDS = 7 * 24 * 3600;
 const CALL_OPEN_MS = 2 * 60 * 60 * 1000;
 const MAX_RETRIES = 5;
+const CARD_FORMAT = 'v2';
 const COMMENT_MAX = 200;
 const SKIP = Symbol('skip');
 const COSMOS_FIELDS = ['_rid', '_self', '_etag', '_attachments', '_ts'];
@@ -94,8 +95,9 @@ class GameCallService {
         throw new Error(`Games: too many concurrent writes for call ${guildId}/${id}`);
     }
 
+    /** Cards keep the format they were sent in: a message can't switch to the new one by editing */
     buildCard(guild, call, options = {}) {
-        return buildCallMessage(call, guild, options);
+        return call.format === CARD_FORMAT ? buildCallMessage(call, guild, options) : buildLegacyCallMessage(call, guild, options);
     }
 
     /** @returns {Promise<{ ok: true } | { ok: false, code, lastCall?, availableAt? }>} */
@@ -131,6 +133,7 @@ class GameCallService {
             id: crypto.randomUUID(),
             guildId: guild.id,
             kind: 'call',
+            format: CARD_FORMAT,
             gameId: game.id,
             gameName: game.name,
             gameEmoji: game.emoji || '',
