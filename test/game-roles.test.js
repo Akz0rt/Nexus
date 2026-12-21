@@ -77,6 +77,12 @@ async function catalog() {
     assert.strictEqual(await code({ ...base, description: 'x'.repeat(151) }), 'invalid_description');
     assert.strictEqual(await code({ ...base, emoji: '<:pepe:999999999999999999>' }), 'invalid_emoji', 'foreign emoji');
     assert.strictEqual(await code({ ...base, emoji: '<b>x' }), 'invalid_emoji');
+    for (const bad of ['•', '!!', '→', '~', '()', '$', '—']) assert.strictEqual(await code({ ...base, emoji: bad }), 'invalid_emoji', `not an emoji: ${bad}`);
+    for (const good of ['❤', '1️⃣', '🇷🇺', '👍🏽']) {
+        const made = await GameService.create(guild, { ...base, emoji: good }, mod, 'panel');
+        assert.ok(made.ok, `real emoji: ${good}`);
+        await GameService.remove(guild.id, made.game.id);
+    }
     assert.strictEqual(await code({ ...base, cooldownMinutes: 0 }), 'invalid_cooldown');
     assert.strictEqual(await code({ ...base, cooldownMinutes: 1441 }), 'invalid_cooldown');
     assert.strictEqual(await code({ ...base, roleId: HELPER }), 'role_dangerous');

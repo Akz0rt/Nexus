@@ -71,6 +71,8 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
         assert.strictEqual((await call('GET', '/games')).status, 403, 'needs Manage Roles');
         session = { userId: ROLES, username: 'roles' };
 
+        // «Nameless» roles really carry an invisible character; the panel gets an empty name
+        guild.roles.cache.get(CS).name = '\u3164';
         let list = await call('GET', '/games');
         assert.strictEqual(list.status, 200);
         assert.deepStrictEqual(list.body.items, []);
@@ -78,6 +80,7 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
         assert.strictEqual(list.body.botCanMentionAll, false);
         assert.deepStrictEqual(list.body.roles.map(r => [r.id, r.iconURL, r.takenBy]), [[CS, `https://cdn/${CS}.png`, null], [VAL, `https://cdn/${VAL}.png`, null]]);
         assert.deepStrictEqual(list.body.channels.map(c => c.id), [TEXT]);
+        assert.deepStrictEqual(list.body.roles.map(r => r.name), ['', '']);
 
         const bad = await call('POST', '/games', { roleId: VAL, name: '' });
         assert.deepStrictEqual([bad.status, bad.body.error, bad.body.field], [400, 'invalid_name', 'name']);

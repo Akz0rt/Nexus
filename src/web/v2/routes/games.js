@@ -18,6 +18,12 @@ const STATUS = {
     bot_cannot_channel: 409
 };
 
+// «Nameless» roles carry an invisible character (Discord requires a name): show them as nameless
+const INVISIBLE_RE = /[\s\u3164\u115f\u1160\u200b-\u200d\u2800\uffa0]/g;
+function visibleName(name) {
+    return String(name || '').replace(INVISIBLE_RE, '') ? name : '';
+}
+
 function describeGame(guild, game) {
     const role = guild.roles.cache.get(game.roleId);
     return {
@@ -59,7 +65,7 @@ router.get('/', async (req, res, next) => {
             roles: RoleService.assignableRoles(guild, viewer)
                 .map(option => guild.roles.cache.get(option.id))
                 .filter(role => role && !isDangerous(role))
-                .map(role => ({ id: role.id, name: role.name, iconURL: role.iconURL?.() || null, color: role.hexColor, position: role.position, takenBy: takenBy.get(role.id) || null })),
+                .map(role => ({ id: role.id, name: visibleName(role.name), iconURL: role.iconURL?.() || null, color: role.hexColor, position: role.position, takenBy: takenBy.get(role.id) || null })),
             channels: [...guild.channels.cache.values()]
                 .filter(c => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement)
                 .sort((a, b) => (a.parent?.rawPosition ?? -1) - (b.parent?.rawPosition ?? -1) || a.rawPosition - b.rawPosition)

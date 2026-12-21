@@ -11,6 +11,7 @@ const CONTAINER = 'game_roles';
 const DEFAULT_COOLDOWN = 20;
 const MAX_COOLDOWN = 24 * 60;
 const CUSTOM_EMOJI_RE = /^<a?:\w{2,32}:(\d{17,20})>$/;
+const RGI_EMOJI_RE = /^\p{RGI_Emoji}$/v;
 const SHOWCASE_ID = 'showcase';
 const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
@@ -20,8 +21,8 @@ function cleanEmoji(guild, value) {
     if (!emoji) return '';
     const custom = emoji.match(CUSTOM_EMOJI_RE);
     if (custom) return guild.emojis?.cache?.has(custom[1]) ? emoji : null;
-    if (emoji.includes('<') || emoji.includes(':') || [...emoji].length > 16 || /[\p{L}\p{N}]/u.test(emoji.replace(/[\u20e3\ufe0f#*]/g, ''))) return null;
-    return emoji;
+    // Only a real emoji: Discord rejects the whole picker message for an option emoji like «•»
+    return RGI_EMOJI_RE.test(emoji) || RGI_EMOJI_RE.test(`${emoji}\ufe0f`) ? emoji : null;
 }
 
 /**

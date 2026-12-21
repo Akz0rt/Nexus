@@ -89,6 +89,7 @@ function interaction(user, extra = {}) {
         deferReply: record('deferReply'),
         editReply: record('editReply'),
         update: record('update'),
+        deferUpdate: record('deferUpdate'),
         followUp: record('followUp'),
         respond: record('respond'),
         ...extra
@@ -101,6 +102,12 @@ const slash = (user, { game, comment = null, voice = null, focused = null }) => 
         getChannel: () => voice,
         getFocused: () => focused
     }
+});
+
+const select = (user, values, shownIds, index = 0) => interaction(user, {
+    customId: `game:select:${index}`,
+    values,
+    component: { options: shownIds.map(value => ({ value })) }
 });
 
 let val;
@@ -118,22 +125,35 @@ async function picker() {
 
     i = interaction(vasya, { customId: 'game:pick' });
     await gamesModule.handleInteraction(i);
-    assert.strictEqual(i.log[0].kind, 'reply');
-    assert.ok(i.last().flags, 'ephemeral');
+    assert.strictEqual(i.log[0].kind, 'deferReply', 'answers within 3 s');
+    assert.ok(i.log[0].payload.flags, 'ephemeral');
     assert.strictEqual(i.last().components[0].components[0].data.custom_id, 'game:select:0');
 
-    i = interaction(vasya, { customId: 'game:select:0', values: [cs.id] });
+    i = select(vasya, [cs.id], [val.id, cs.id]);
     await gamesModule.handleInteraction(i);
     assert.strictEqual(i.last().content, 'Добавлены: Counter-Strike 2. Сняты: Valorant.');
     assert.ok(vasya.roles.cache.has(CS) && !vasya.roles.cache.has(VAL));
 
-    i = interaction(vasya, { customId: 'game:select:0', values: [cs.id] });
+    i = select(vasya, [cs.id], [val.id, cs.id]);
     await gamesModule.handleInteraction(i);
     assert.strictEqual(i.last().content, 'Ничего не изменилось.');
 
-    i = interaction(vasya, { customId: 'game:select:0', values: [val.id, cs.id] });
+    i = select(vasya, [val.id, cs.id], [val.id, cs.id]);
     await gamesModule.handleInteraction(i);
     assert.strictEqual(i.last().content, 'Добавлены: Valorant.');
+    assert.strictEqual(i.log[0].kind, 'deferReply');
+
+    // A game added while the picker was open is not in that select: its role stays
+    const DL = '500000000000000003';
+    guild.roles.cache.set(DL, { ...guild.roles.cache.get(VAL), id: DL });
+    vasya.roles.cache.set(DL, guild.roles.cache.get(DL));
+    await GameService.save({ id: 'g-dl', guildId: guild.id, kind: 'game', roleId: DL, name: 'Deadlock', emoji: '', description: '', order: -1, cooldownMinutes: 20, createdAt: '2026-12-21' });
+    i = select(vasya, [val.id, cs.id], [val.id, cs.id]);
+    await gamesModule.handleInteraction(i);
+    assert.ok(vasya.roles.cache.has(DL), 'a game the member was not shown is never taken away');
+    await GameService.remove(guild.id, 'g-dl');
+    guild.roles.cache.delete(DL);
+    vasya.roles.cache.delete(DL);
 }
 
 async function autocomplete() {
@@ -178,8 +198,8 @@ async function calling() {
 async function buttons(call) {
     let i = interaction(petya, { customId: `game:join:${call.id}` });
     await gamesModule.handleInteraction(i);
-    assert.strictEqual(i.log[0].kind, 'update');
-    assert.strictEqual(i.log[0].payload.embeds[0].data.fields.at(-1).name, 'Откликнулись · 1');
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply', 'followUp']);
+    assert.strictEqual(i.log[1].payload.embeds[0].data.fields.at(-1).name, 'Откликнулись · 1');
     assert.strictEqual(i.last().content, 'Вы в деле — вы в списке откликнувшихся. Нажмите ещё раз, чтобы выйти.');
 
     i = interaction(petya, { customId: `game:join:${call.id}` });
@@ -192,13 +212,25 @@ async function buttons(call) {
 
     i = interaction(vasya, { customId: `game:close:${call.id}` });
     await gamesModule.handleInteraction(i);
-    assert.strictEqual(i.log[0].kind, 'update');
-    assert.deepStrictEqual(i.log[0].payload.components, []);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
+    assert.deepStrictEqual(i.log[1].payload.components, []);
 
     i = interaction(petya, { customId: `game:join:${call.id}` });
     await gamesModule.handleInteraction(i);
-    assert.strictEqual(i.log[0].kind, 'update', 'closed card is refreshed');
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply', 'followUp'], 'closed card is refreshed');
     assert.strictEqual(i.last().content, 'Сбор уже закрыт.');
+}
+
+async function concurrentJoins() {
+    const r = await GameCallService.start(guild, channel, member('200000000000000009', [VAL]), val, {}, Date.now() + 3600_000);
+    const order = [];
+    const slow = interaction(petya, { customId: `game:join:${r.call.id}` });
+    const fast = interaction(member('200000000000000008', []), { customId: `game:join:${r.call.id}` });
+    // Petya's card edit is slow to reach Discord; Masha clicks meanwhile
+    slow.editReply = async payload => { await new Promise(res => setTimeout(res, 30)); order.push(payload); };
+    fast.editReply = async payload => { order.push(payload); };
+    await Promise.all([gamesModule.handleInteraction(slow), new Promise(res => setTimeout(res, 5)).then(() => gamesModule.handleInteraction(fast))]);
+    assert.strictEqual(order.at(-1).embeds[0].data.fields.at(-1).name, 'Откликнулись · 2', 'the card that lands last shows both');
 }
 
 async function refusals() {
@@ -222,6 +254,7 @@ async function refusals() {
     await autocomplete();
     const call = await calling();
     await buttons(call);
+    await concurrentJoins();
     await refusals();
     console.log('game-interactions: ok');
 })().catch(error => {

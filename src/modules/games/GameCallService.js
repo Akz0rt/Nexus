@@ -171,8 +171,8 @@ class GameCallService {
         if (message) await message.edit(this.buildCard(guild, call)).catch(() => {});
     }
 
-    /** «Закрыть»: the caller, or someone who may manage messages in that channel */
-    async close(guild, callId, member) {
+    /** «Закрыть»: the caller, or someone who may manage messages in that channel. editCard: false when the caller re-renders the card itself */
+    async close(guild, callId, member, { editCard = true } = {}) {
         const current = await this.readRaw(guild.id, callId);
         if (!current) return { ok: false, code: 'call_not_found' };
         const channel = guild.channels.cache.get(current.doc.channelId);
@@ -184,7 +184,8 @@ class GameCallService {
             call.status = 'closed';
             return true;
         });
-        if (result.changed) await this.editCard(guild, result.doc);
+        if (!result) return { ok: false, code: 'call_not_found' };
+        if (result.changed && editCard) await this.editCard(guild, result.doc);
         return { ok: true, call: result.doc };
     }
 
