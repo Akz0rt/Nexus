@@ -130,8 +130,14 @@ The message:
 ┃ «Нужно двое в ранкед»
 ┃ Голос: 🔊 Игровая-2
 ┃ Откликнулись · 2: @Петя, @Коля
-[ Я в деле ]  [ Закрыть ]
+[ Я в деле ]  [ 🔊 Зайти в голос ↗ ]  [ Закрыть ]
 ```
+
+- `Зайти в голос` (added by the owner 2026-12-21) — a **link button** to
+  `https://discord.com/channels/<guildId>/<voiceChannelId>`, shown only when the call has a
+  voice channel. Discord does not let a bot pull a member into voice who is not connected,
+  so the link is the way: clicking it opens/joins that channel in the client. It stays while
+  the card is open and goes away with the other buttons when the card closes.
 
 - **The ping is in the message content** (embeds never ping), and the content includes the
   game name in plain text, so the push notification and the chat line both say which game.
