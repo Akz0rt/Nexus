@@ -208,3 +208,55 @@ or a new `games.js` route file — builder's call. Every change writes to the au
 - Where per-guild showcase settings live.
 - Route file layout; how `isDangerous` is shared.
 - Tests in `test/` for validation, pick/unpick diff and cooldown logic.
+
+## Look v2 (decided with the owner on 2026-12-21)
+
+The first version used classic embeds and looked raw. The owner chose a new look built on
+Discord's newer message format (Components V2: container, sections with a thumbnail,
+separators, media gallery, `MessageFlags.IsComponentsV2`; discord.js 14.25 supports it).
+Mockup: https://claude.ai/artifact/LguFuCXM4FAAoPwrG7bkBx#artboard-Chosen (options considered:
+`#artboard-V2`). Behaviour (who may call, cooldown, buttons, auto-close, panel) does not change.
+
+The server has 15 game roles now and will have more.
+
+### Showcase — role icons only (owner)
+
+- One container, accent `#2EC4FF`: title «Игровые роли», subtext «Отметьте свои игры — вас будут
+  звать через /play».
+- The **role icons only**, as media galleries (≤ 10 items each: 15 games → 10 + 5), in catalog
+  order; each item's description = the game name (shown on hover / to screen readers).
+  Icon URL from `role.iconURL({ size: 256 })`.
+- A game whose role has no icon is listed by name in a small text line under the galleries.
+- A «Выбрать игры» button and a subtext «N игр».
+- Never pings (`allowedMentions: { parse: [] }`).
+
+### Picker — game cards with pages (owner chose option 2 over a dropdown with emoji)
+
+- Ephemeral, V2. Per game: a section with **name** (bold), **description**, the **real role
+  icon** as thumbnail, and under it one toggle button: «Взять» (secondary) or «✓ Есть» (success).
+  Pressing it gives/takes that one role at once and re-renders the page (no submit step).
+- Discord allows at most 40 components per message and a game costs ~5, so **6 games per
+  page**; navigation row «← Назад · N / M · Далее →» (disabled at the ends).
+- A game whose role has no icon: a text block instead of a section with a thumbnail.
+- Only game roles change; dangerous / unusable games are not listed (as today).
+- Custom ids (my call): `game:page:<n>`, `game:toggle:<gameId>:<page>`.
+
+### `/play` card — option А (owner)
+
+- Top-level text line (outside the container) with the ping: `<@&role> {emoji} **{name}** —
+  зовёт <@caller>` — V2 messages have no `content`, so the ping lives here; it still pings only
+  the role on the first send and nothing on edits.
+- Container with the role's colour as accent: a section with `## {emoji} {name}`,
+  «<@caller> собирает игру», the comment in italics, subtext «🔊 <#voice> · закроется <t:…:R>»,
+  and the role icon as thumbnail; separator; «**В деле · N** @…»; the same buttons row
+  (Я в деле / Зайти в голос / Закрыть). Closed: buttons gone, subtext «Сбор закрыт».
+
+### Constraints for the builder
+
+- A message can't be switched between the old format and V2 freely: a showcase published in
+  the old format is **deleted and posted again** on the next publish/refresh; open old-format
+  cards must keep working until they close (edit them in the format they were sent in, or
+  verify live that an edit to V2 works).
+- Check live that the push notification of a V2 card still shows the ping line (the anti-goal
+  «a ping that reads as just an icon» still holds).
+- Also ship the panel fix already committed (game card buttons in their own row).
