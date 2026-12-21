@@ -115,6 +115,7 @@ async function join(interaction, callId) {
             await interaction.followUp(ephemeral(result.code === 'call_closed' ? 'Сбор уже закрыт.' : 'Этой карточки больше нет.'));
             return;
         }
+        GameService.scheduleShowcaseRefresh(interaction.guild);
         await interaction.editReply(GameCallService.buildCard(interaction.guild, result.call));
         await interaction.followUp(ephemeral(result.joined
             ? 'Вы в деле — вы в списке откликнувшихся. Нажмите ещё раз, чтобы выйти.'

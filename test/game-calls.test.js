@@ -27,6 +27,10 @@ const calls = new Map();
 let version = 0;
 let raceOnce = null; // (doc) => void — someone else writes between our read and our replace
 GameCallService.initialize = async () => {};
+// The showcase lists open calls: the call service feeds it and asks for a refresh on every change
+assert.strictEqual(typeof GameService.openCallsSource, 'function', 'open calls reach the showcase');
+const refreshes = [];
+GameService.scheduleShowcaseRefresh = g => refreshes.push(g.id);
 GameCallService.readRaw = async (guildId, id) => {
     const saved = calls.get(id);
     return saved && saved.doc.guildId === guildId ? { doc: structuredClone(saved.doc), etag: saved.etag } : null;
@@ -101,6 +105,7 @@ async function calling() {
 
     let r = await GameCallService.start(guild, channel, vasya, game, { comment: 'Нужно двое', voiceChannelId: VOICE }, T0);
     assert.ok(r.ok);
+    assert.deepStrictEqual(refreshes, [guild.id], 'a new call → showcase refresh');
     const payload = sent.at(-1);
     assert.strictEqual(r.call.format, 'v2');
     assert.ok(payload.flags & MessageFlags.IsComponentsV2);
@@ -163,8 +168,10 @@ async function responders(call) {
 async function closing(call) {
     assert.strictEqual((await GameCallService.close(guild, call.id, stranger)).code, 'forbidden');
     // Moderator (Manage Messages in the channel) may close
+    const before = refreshes.length;
     const res = await GameCallService.close(guild, call.id, mod);
     assert.ok(res.ok);
+    assert.strictEqual(refreshes.length, before + 1, 'closing → showcase refresh');
     const message = messages.get(call.messageId);
     const last = message.edits.at(-1);
     assert.deepStrictEqual(buttons(last), [], 'no buttons on a closed card');
@@ -179,7 +186,9 @@ async function afterRestart() {
     assert.strictEqual(await GameCallService.closeDue(client, T0 + 60 * 60_000 + 60_000), 0, 'not due yet');
     // A click after 2 h but before the tick is refused
     assert.strictEqual((await GameCallService.toggleJoin(guild.id, r.call.id, PETYA, T0 + 4 * 3600_000)).code, 'call_closed');
+    const beforeTick = refreshes.length;
     assert.strictEqual(await GameCallService.closeDue(client, T0 + 4 * 3600_000), 1);
+    assert.strictEqual(refreshes.length, beforeTick + 1, 'auto-close → showcase refresh');
     assert.strictEqual(calls.get(r.call.id).doc.status, 'closed');
     assert.deepStrictEqual(buttons(messages.get(r.call.messageId).edits.at(-1)), []);
     // The card message was deleted by hand: still closed, no throw

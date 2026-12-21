@@ -159,6 +159,14 @@ async function showcase() {
     assert.strictEqual((await GameService.publishShowcase(guild, '699999999999999999', mod, 'panel')).code, 'channel_not_found');
     assert.deepStrictEqual((await GameService.describeShowcase(guild)).state, 'none');
 
+    // Who has which role: Counter-Strike is the more popular one
+    const members = n => new Collection(Array.from({ length: n }, (_, i) => [`m${i}`, {}]));
+    guild.roles.cache.get(VAL).members = members(2);
+    guild.roles.cache.get(CS).members = members(5);
+    guild.commands = { cache: new Collection([['777000000000000001', { id: '777000000000000001', name: 'play' }]]) };
+    let open = [];
+    GameService.openCallsSource = async guildId => (guildId === guild.id ? open : []);
+
     const published = await GameService.publishShowcase(guild, TEXT, mod, 'panel');
     assert.ok(published.ok);
     assert.strictEqual(published.showcase.format, 'v2');
@@ -170,11 +178,17 @@ async function showcase() {
     const container = view(payload);
     assert.strictEqual(container.type, 17);
     assert.strictEqual(container.accent_color, 0x2ec4ff);
-    assert.match(container.components[0].content, /Игровые роли/);
-    assert.deepStrictEqual(galleryItems(payload), [[`https://cdn/${VAL}.png?256`, 'Valorant'], [`https://cdn/${CS}.png?256`, 'Counter-Strike 2']]);
+    const text = texts(payload).join('\n');
+    assert.match(text, /^## 🎮 Игровые роли\n/);
+    assert.match(text, /\*\*Как это работает\*\*/);
+    assert.match(text, /<\/play:777000000000000001>/, 'a clickable /play');
+    assert.match(text, /\*\*Популярные:\*\* Counter-Strike 2 · Valorant\n/, 'most members first');
+    assert.doesNotMatch(text, /и ещё/);
+    assert.match(text, /Сейчас никто не собирается/);
+    assert.match(text, /-# 2 игры · поиск по названию внутри/);
+    assert.strictEqual(galleryItems(payload).length, 0, 'no icon tiles');
     const button = buttonsOf(payload).find(b => b.custom_id === 'game:pick');
     assert.strictEqual(button.label, 'Выбрать игры');
-    assert.ok(texts(payload).some(t => /2 игры/.test(t)));
     const described = await GameService.describeShowcase(guild);
     assert.strictEqual(described.state, 'published');
     assert.strictEqual(described.messageUrl, `https://discord.com/channels/${guild.id}/${TEXT}/${published.showcase.messageId}`);
@@ -183,21 +197,45 @@ async function showcase() {
     const message = messages.get(published.showcase.messageId);
     await GameService.update(guild, val.id, { roleId: VAL, name: 'Valorant 5×5', emoji: '🎯', description: 'Ранкед и анрейтед' }, mod, 'panel');
     assert.strictEqual(message.edits, 1);
-    assert.strictEqual(galleryItems(message.payload)[0][1], 'Valorant 5×5');
+    assert.match(texts(message.payload).join('\n'), /Counter-Strike 2 · Valorant 5×5/);
     assert.strictEqual(sent.length, 1, 'no second message');
 
     // Re-publishing into the same channel edits too
     await GameService.publishShowcase(guild, TEXT, mod, 'panel');
     assert.strictEqual(sent.length, 1);
 
-    // A game whose role was deleted is left out; a role without icon is listed as text
+    // Open calls: newest first, a link to each card, how many are in
+    open = [
+        { id: 'c1', gameId: val.id, gameName: 'Valorant 5×5', channelId: TEXT, messageId: '880000000000000001', responders: [], createdAt: '2026-12-21T10:00:00.000Z' },
+        { id: 'c2', gameId: 'x', gameName: 'Counter-Strike 2', channelId: TEXT, messageId: '880000000000000002', responders: ['a', 'b'], createdAt: '2026-12-21T10:05:00.000Z' }
+    ];
+    await GameService.refreshShowcase(guild);
+    const link = id => `https://discord.com/channels/${guild.id}/${TEXT}/${id}`;
+    assert.match(texts(message.payload).join('\n'),
+        new RegExp(`\\*\\*Сейчас собираются:\\*\\*\\n\\[Counter-Strike 2\\]\\(${link('880000000000000002')}\\) · 2 в деле\\n\\[Valorant 5×5\\]\\(${link('880000000000000001')}\\) · только позвали`));
+    open = Array.from({ length: 7 }, (_, i) => ({ ...open[0], id: `c${i}`, createdAt: `2026-12-21T10:0${i}:00.000Z` }));
+    await GameService.refreshShowcase(guild);
+    assert.match(texts(message.payload).join('\n'), /и ещё 2 сбора/);
+    open = [];
+
+    // Many refresh requests at once → one edit
+    GameService.SHOWCASE_DEBOUNCE_MS = 5;
+    const before = message.edits;
+    GameService.scheduleShowcaseRefresh(guild);
+    GameService.scheduleShowcaseRefresh(guild);
+    GameService.scheduleShowcaseRefresh(guild);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.strictEqual(message.edits, before + 1);
+
+    // Without the command id (not registered yet) /play is plain text
+    guild.commands = { cache: new Collection() };
+    await GameService.refreshShowcase(guild);
+    assert.match(texts(message.payload).join('\n'), /`\/play`/);
+
+    // A game whose role was deleted is left out
     guild.roles.cache.delete(CS);
     assert.strictEqual(await GameService.refreshShowcase(guild), 'updated');
-    assert.deepStrictEqual(galleryItems(message.payload).map(i => i[1]), ['Valorant 5×5']);
-    role(CS, 2, { iconURL: () => null });
-    await GameService.refreshShowcase(guild);
-    assert.deepStrictEqual(galleryItems(message.payload).map(i => i[1]), ['Valorant 5×5']);
-    assert.ok(texts(message.payload).some(t => t.includes('Counter-Strike 2')), 'icon-less game by name');
+    assert.match(texts(message.payload).join('\n'), /\*\*Популярные:\*\* Valorant 5×5\n/);
     role(CS, 2);
 
     // Message deleted by hand → missing, no auto-repost
@@ -219,16 +257,17 @@ async function showcase() {
     assert.notStrictEqual(reposted.messageId, oldId);
     assert.strictEqual(reposted.format, 'v2');
 
-    // 15 games: galleries of 9 + 6 (even grids — 10 would be one big tile + 9), within 40 components
+    // 15 games: the five most popular by name, the rest counted
     docs.clear();
     for (let i = 0; i < 15; i++) {
         const roleId = `52000000000000${String(i).padStart(4, '0')}`;
-        role(roleId, 1);
+        role(roleId, 1, { members: members(i) });
         await GameService.save({ id: `s${i}`, guildId: guild.id, kind: 'game', roleId, name: `Игра ${i}`, emoji: '', description: '', order: i, cooldownMinutes: 20, createdAt: '2026-12-21' });
     }
     const big = card.buildShowcaseMessage(GameService.usableGames(guild, await GameService.list(guild.id)), guild);
-    assert.deepStrictEqual(view(big).components.filter(c => c.type === 12).map(g => g.items.length), [9, 6]);
+    assert.match(texts(big).join('\n'), /\*\*Популярные:\*\* Игра 14 · Игра 13 · Игра 12 · Игра 11 · Игра 10 и ещё 10\n/);
     assert.ok(card.countComponents(big) <= 40, `components: ${card.countComponents(big)}`);
+    GameService.openCallsSource = null;
 }
 
 function pickMember(id, roleIds) {

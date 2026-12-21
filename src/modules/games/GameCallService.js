@@ -68,6 +68,16 @@ class GameCallService {
         return resources[0] || null;
     }
 
+    /** Calls still open right now (for the showcase) */
+    async openCalls(guildId, nowIso = new Date().toISOString()) {
+        await this.initialize();
+        const { resources } = await this.container.items.query({
+            query: "SELECT * FROM c WHERE c.guildId = @guildId AND c.status = 'open' AND c.closesAt > @now",
+            parameters: [{ name: '@guildId', value: guildId }, { name: '@now', value: nowIso }]
+        }, { partitionKey: guildId }).fetchAll();
+        return resources;
+    }
+
     async openDue(guildId, nowIso) {
         await this.initialize();
         const { resources } = await this.container.items.query({
@@ -151,6 +161,7 @@ class GameCallService {
         const message = await channel.send(this.buildCard(guild, call, { ping: true }));
         call.messageId = message.id;
         await this.writeRaw(call, null);
+        GameService.scheduleShowcaseRefresh(guild);
         return { ok: true, call, messageUrl: `https://discord.com/channels/${guild.id}/${channel.id}/${message.id}` };
     }
 
@@ -189,6 +200,7 @@ class GameCallService {
         });
         if (!result) return { ok: false, code: 'call_not_found' };
         if (result.changed && editCard) await this.editCard(guild, result.doc);
+        if (result.changed) GameService.scheduleShowcaseRefresh(guild);
         return { ok: true, call: result.doc };
     }
 
@@ -197,6 +209,7 @@ class GameCallService {
         const nowIso = new Date(now).toISOString();
         let closed = 0;
         for (const guild of client.guilds.cache.values()) {
+            const closedBefore = closed;
             for (const due of await this.openDue(guild.id, nowIso)) {
                 const result = await this.mutate(guild.id, due.id, call => {
                     if (call.status === 'closed') return SKIP;
@@ -207,9 +220,12 @@ class GameCallService {
                 closed += 1;
                 await this.editCard(guild, result.doc);
             }
+            if (closed > closedBefore) GameService.scheduleShowcaseRefresh(guild);
         }
         return closed;
     }
 }
 
 module.exports = new GameCallService();
+// The showcase shows open calls; GameService can't require this file (it is required here)
+GameService.openCallsSource = guildId => module.exports.openCalls(guildId);

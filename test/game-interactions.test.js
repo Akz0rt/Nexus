@@ -33,6 +33,8 @@ AuditLogService.log = async entry => entry;
 const calls = new Map();
 let version = 0;
 GameCallService.initialize = async () => {};
+const refreshes = [];
+GameService.scheduleShowcaseRefresh = g => refreshes.push(g.id);
 GameCallService.readRaw = async (guildId, id) => (calls.has(id) ? { doc: structuredClone(calls.get(id).doc), etag: calls.get(id).etag } : null);
 GameCallService.writeRaw = async (doc, etag) => {
     if (etag && calls.get(doc.id)?.etag !== etag) throw Object.assign(new Error('race'), { code: 412 });
@@ -359,6 +361,7 @@ async function buttons(call) {
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply', 'followUp']);
     assert.match(cardText(i.log[1].payload), /\*\*В деле · 1\*\*/);
     assert.strictEqual(i.last().content, 'Вы в деле — вы в списке откликнувшихся. Нажмите ещё раз, чтобы выйти.');
+    assert.ok(refreshes.length > 0 && refreshes.at(-1) === guild.id, 'a responder → showcase refresh');
 
     i = interaction(petya, { customId: `game:join:${call.id}` });
     await gamesModule.handleInteraction(i);

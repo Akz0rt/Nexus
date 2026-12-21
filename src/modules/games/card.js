@@ -7,7 +7,6 @@ const { matchGames } = require('./search');
 const BRAND = 0x2ec4ff;
 const OPTIONS_PER_SELECT = 25;
 const MAX_SELECTS = 5;
-const GALLERY_SIZE = 9; // Discord lays 9 (and 6, 3) out as even grids; 10 becomes one big tile + 9
 const ICON_SIZE = 256;
 
 /** Every component of a payload, nested ones included (Discord allows 40 per message) */
@@ -22,12 +21,17 @@ function countComponents(payload) {
     return (payload.components || []).reduce((sum, c) => sum + walk(c), 0);
 }
 
-/** 1 игра · 2 игры · 5 игр */
-function gamesCount(n) {
+/** plural(2, ['игра', 'игры', 'игр']) → «игры» */
+function plural(n, [one, few, many]) {
     const mod10 = n % 10;
     const mod100 = n % 100;
-    const word = mod10 === 1 && mod100 !== 11 ? 'игра' : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? 'игры' : 'игр';
-    return `${n} ${word}`;
+    if (mod10 === 1 && mod100 !== 11) return one;
+    return mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? few : many;
+}
+
+/** 1 игра · 2 игры · 5 игр */
+function gamesCount(n) {
+    return `${n} ${plural(n, ['игра', 'игры', 'игр'])}`;
 }
 
 function iconOf(guild, game) {
@@ -48,24 +52,62 @@ function chunkGames(games) {
     return chunks;
 }
 
-/** The showcase: only the game role icons, in galleries of 9, and one button */
-function buildShowcaseMessage(games, guild) {
-    const withIcon = games.map(game => ({ game, icon: iconOf(guild, game) })).filter(g => g.icon);
-    const without = games.filter(game => !iconOf(guild, game));
+const POPULAR_SHOWN = 5;
+const CALLS_SHOWN = 5;
+
+/** /play as a clickable command when the bot knows its id, else as code */
+function playMention(guild) {
+    const command = guild.commands?.cache?.find?.(c => c.name === 'play');
+    return command ? `</play:${command.id}>` : '`/play`';
+}
+
+/**
+ * The showcase: what this is and how to use it, the most popular games, the calls open
+ * right now (calls: open call docs) and one button. Every game is in the picker, not here.
+ */
+function buildShowcaseMessage(games, guild, { calls = [] } = {}) {
+    const play = playMention(guild);
+    const members = game => guild.roles.cache.get(game.roleId)?.members?.size ?? 0;
+    const popular = games
+        .map((game, index) => ({ game, index, count: members(game) }))
+        .sort((a, b) => b.count - a.count || a.index - b.index)
+        .map(entry => entry.game.name);
+    const rest = popular.length - POPULAR_SHOWN;
+    const popularLine = `**Популярные:** ${popular.slice(0, POPULAR_SHOWN).join(' · ')}${rest > 0 ? ` и ещё ${rest}` : ''}`;
+
+    const open = calls.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    let callsText;
+    if (open.length === 0) {
+        callsText = `Сейчас никто не собирается — позовите первым через ${play}`;
+    } else {
+        const lines = open.slice(0, CALLS_SHOWN).map(call => {
+            const n = (call.responders || []).length;
+            const url = `https://discord.com/channels/${guild.id}/${call.channelId}/${call.messageId}`;
+            return `[${call.gameName}](${url}) · ${n ? `${n} в деле` : 'только позвали'}`;
+        });
+        const more = open.length - CALLS_SHOWN;
+        if (more > 0) lines.push(`-# и ещё ${more} ${plural(more, ['сбор', 'сбора', 'сборов'])}`);
+        callsText = `**Сейчас собираются:**\n${lines.join('\n')}`;
+    }
+
     const container = new ContainerBuilder()
         .setAccentColor(BRAND)
-        .addTextDisplayComponents(t => t.setContent('## Игровые роли\n-# Отметьте свои игры — вас будут звать через `/play`'));
-    for (let i = 0; i < withIcon.length; i += GALLERY_SIZE) {
-        container.addMediaGalleryComponents(gallery => gallery.addItems(...withIcon.slice(i, i + GALLERY_SIZE)
-            .map(({ game, icon }) => item => item.setURL(icon).setDescription(game.name.slice(0, 256)))));
-    }
-    if (without.length) container.addTextDisplayComponents(t => t.setContent(without.map(g => `**${g.name}**`).join(' · ')));
-    container
+        .addTextDisplayComponents(t => t.setContent([
+            '## 🎮 Игровые роли',
+            'Возьмите роли своих игр — и вас позовут, когда кто-то соберёт компанию. Роль можно снять в любой момент.',
+            '',
+            '**Как это работает**',
+            '**1.** «Выбрать игры» → отметьте, во что играете',
+            `**2.** Хотите поиграть → ${play} и название игры`,
+            '**3.** Всех с ролью этой игры позовут, а на карточке видно, кто в деле'
+        ].join('\n')))
         .addSeparatorComponents(sep => sep)
-        .addTextDisplayComponents(t => t.setContent(`-# ${gamesCount(games.length)} · роль выдаётся сразу`))
+        .addTextDisplayComponents(t => t.setContent(`${callsText}\n${popularLine}\n`))
+        .addSeparatorComponents(sep => sep)
         .addActionRowComponents(row => row.setComponents(
             new ButtonBuilder().setCustomId('game:pick').setLabel('Выбрать игры').setStyle(ButtonStyle.Primary)
-        ));
+        ))
+        .addTextDisplayComponents(t => t.setContent(`-# ${gamesCount(games.length)} · поиск по названию внутри`));
     return { components: [container], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 
@@ -253,4 +295,4 @@ function buildCallMessage(call, guild, { ping = false } = {}) {
     };
 }
 
-module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, buildSearchModal, cleanQuery, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, buildLegacyCallMessage, stamp };
+module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, buildSearchModal, cleanQuery, countComponents, gamesCount, plural, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, buildLegacyCallMessage, stamp };

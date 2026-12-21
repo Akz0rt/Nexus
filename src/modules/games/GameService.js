@@ -36,6 +36,9 @@ class GameService {
         this.client = null;
         this.container = null;
         this.initialized = false;
+        this.openCallsSource = null;
+        this.refreshTimers = new Map();
+        this.SHOWCASE_DEBOUNCE_MS = 5000;
     }
 
     async initialize() {
@@ -217,7 +220,7 @@ class GameService {
         const games = this.usableGames(guild, await this.list(guild.id));
         if (games.length === 0) return { ok: false, code: 'no_games' };
 
-        const payload = buildShowcaseMessage(games, guild);
+        const payload = await this.showcasePayload(guild, games);
         const old = await this.getShowcase(guild.id);
         // An old-format message can't become the new one: it is posted again
         const existing = old?.channelId === channel.id && old.format === SHOWCASE_FORMAT ? await this.fetchShowcaseMessage(guild, old) : null;
@@ -234,13 +237,33 @@ class GameService {
         return { ok: true, showcase };
     }
 
+    /** The showcase with the open calls (set by GameCallService: it depends on this service) */
+    async showcasePayload(guild, games) {
+        const calls = this.openCallsSource ? await this.openCallsSource(guild.id).catch(() => []) : [];
+        return buildShowcaseMessage(games, guild, { calls });
+    }
+
+    /**
+     * A call opened, closed or got a responder: refresh the showcase a moment later, once
+     * for a burst of clicks (Discord limits message edits)
+     */
+    scheduleShowcaseRefresh(guild) {
+        if (this.refreshTimers.has(guild.id)) return;
+        const timer = setTimeout(() => {
+            this.refreshTimers.delete(guild.id);
+            this.refreshShowcase(guild).catch(error => console.error('Games: showcase refresh failed:', error.message || error));
+        }, this.SHOWCASE_DEBOUNCE_MS);
+        timer.unref?.();
+        this.refreshTimers.set(guild.id, timer);
+    }
+
     /** After a catalog change: edit the showcase in place. @returns {'none'|'updated'|'missing'} */
     async refreshShowcase(guild) {
         const showcase = await this.getShowcase(guild.id);
         if (!showcase) return 'none';
         const message = await this.fetchShowcaseMessage(guild, showcase);
         if (!message) return 'missing';
-        const payload = buildShowcaseMessage(this.usableGames(guild, await this.list(guild.id)), guild);
+        const payload = await this.showcasePayload(guild, this.usableGames(guild, await this.list(guild.id)));
         if (showcase.format === SHOWCASE_FORMAT) {
             await message.edit(payload);
         } else {
