@@ -1,5 +1,6 @@
 const { CosmosClient } = require('@azure/cosmos');
 const { cleanAliases } = require('./search');
+const GameEmojiService = require('./GameEmojiService');
 const crypto = require('node:crypto');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
@@ -149,6 +150,7 @@ class GameService {
         };
         await this.save(game);
         await this.log(guild.id, 'game.created', actor, source, { gameId: game.id, gameName: game.name, roleId: game.roleId });
+        GameEmojiService.sync(guild, [game]); // the role icon for the picker button, in the background
         await this.refreshShowcase(guild);
         return { ok: true, game };
     }
@@ -163,6 +165,7 @@ class GameService {
         Object.assign(game, check.fields);
         await this.save(game);
         await this.log(guild.id, 'game.updated', actor, source, { gameId: game.id, gameName: game.name, roleId: game.roleId });
+        GameEmojiService.sync(guild, [game]);
         await this.refreshShowcase(guild);
         return { ok: true, game };
     }
@@ -174,6 +177,7 @@ class GameService {
         if (!game || game.kind !== 'game') return { ok: false, code: 'game_not_found' };
         await this.remove(guild.id, game.id);
         await this.log(guild.id, 'game.deleted', actor, source, { gameId: game.id, gameName: game.name, roleId: game.roleId });
+        GameEmojiService.forget(guild, game);
         await this.refreshShowcase(guild);
         return { ok: true };
     }

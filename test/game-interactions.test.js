@@ -151,12 +151,12 @@ async function picker() {
     assert.strictEqual(i.log[0].kind, 'deferReply', 'answers within 3 s');
     assert.ok(i.log[0].payload.flags & MessageFlags.Ephemeral, 'ephemeral');
     assert.ok(i.last().flags & MessageFlags.IsComponentsV2, 'card picker');
-    assert.deepStrictEqual(sections(i.last()).map(sec => [sec.components[0].content, sec.accessory.media.url]), [
-        ['**Valorant**', `https://cdn/${VAL}.png?256`], ['**Counter-Strike 2**', `https://cdn/${CS}.png?256`]
+    // A grid of game buttons: icon (as emoji), name; green with ✓ = the member's game
+    assert.deepStrictEqual(toggles(i.last()).map(b => [b.custom_id, b.label, b.style, b.emoji?.name]), [
+        [`game:toggle:${val.id}:0`, '✓ Valorant', 3, '🎯'], [`game:toggle:${cs.id}:0`, 'Counter-Strike 2', 2, undefined]
     ]);
-    assert.deepStrictEqual(toggles(i.last()).map(b => [b.custom_id, b.label, b.style]), [
-        [`game:toggle:${val.id}:0`, '✓ Есть', 3], [`game:toggle:${cs.id}:0`, 'Взять', 2]
-    ]);
+    assert.match(flat(i.last()).find(c => c.type === 10).content, /Нажмите на игру — роль выдаётся или снимается сразу · ваших игр: 1/);
+    assert.deepStrictEqual(sections(i.last()), [], 'no cards');
     assert.ok(!buttonsIn(i.last()).some(b => String(b.custom_id).startsWith('game:page')), 'one page → no navigation');
 
     // A toggle gives or takes that one role at once and re-renders the page — one role
@@ -167,11 +167,11 @@ async function picker() {
     await gamesModule.handleInteraction(i);
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
     assert.ok(vasya.roles.cache.has(CS) && vasya.roles.cache.has(VAL));
-    assert.strictEqual(toggles(i.last())[1].label, '✓ Есть');
+    assert.strictEqual(toggles(i.last())[1].label, '✓ Counter-Strike 2');
     i = interaction(vasya, { customId: `game:toggle:${cs.id}:0` });
     await gamesModule.handleInteraction(i);
     assert.ok(!vasya.roles.cache.has(CS));
-    assert.strictEqual(toggles(i.last())[1].label, 'Взять');
+    assert.strictEqual(toggles(i.last())[1].label, 'Counter-Strike 2');
     assert.deepStrictEqual(vasya.writes.slice(-2), [`+${CS}`, `-${CS}`]);
     vasya.roles.set = setBefore;
 
@@ -213,7 +213,7 @@ async function picker() {
     i = interaction(vasya, { customId: 'game:page:5:n' });
     await gamesModule.handleInteraction(i);
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
-    assert.strictEqual(sections(i.last()).length, 2);
+    assert.strictEqual(toggles(i.last()).length, 2);
 
     // 🔍 Найти → a form (answered by the form itself, no defer) → results in place
     i = interaction(vasya, { customId: 'game:search' });
@@ -226,17 +226,17 @@ async function picker() {
     i = interaction(vasya, { customId: 'game:find', fields: { getTextInputValue: id => (id === 'q' ? 'cs' : '') } });
     await gamesModule.handleInteraction(i);
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
-    assert.deepStrictEqual(sections(i.last()).map(sec => sec.components[0].content), ['**Counter-Strike 2**']);
+    assert.deepStrictEqual(toggles(i.last()).map(b => b.label), ['Counter-Strike 2']);
     // A toggle from the results keeps the results
     i = interaction(vasya, { customId: `game:toggle:${cs.id}:0:cs` });
     await gamesModule.handleInteraction(i);
     assert.ok(vasya.roles.cache.has(CS));
-    assert.deepStrictEqual(sections(i.last()).length, 1);
+    assert.deepStrictEqual(toggles(i.last()).length, 1);
     await gamesModule.handleInteraction(interaction(vasya, { customId: `game:toggle:${cs.id}:0:cs` }));
     // Сбросить → the whole list
     i = interaction(vasya, { customId: 'game:page:0:r' });
     await gamesModule.handleInteraction(i);
-    assert.strictEqual(sections(i.last()).length, 2);
+    assert.strictEqual(toggles(i.last()).length, 2);
 
     i = select(vasya, [cs.id], [val.id, cs.id]);
     await gamesModule.handleInteraction(i);
@@ -272,24 +272,25 @@ async function pages() {
         guild.roles.cache.set(roleId, { ...guild.roles.cache.get(VAL), id: roleId, iconURL: i === 7 ? () => null : guild.roles.cache.get(VAL).iconURL });
         many.push({ id: `p${i}`, guildId: guild.id, kind: 'game', roleId, name: `Игра ${i}`, emoji: '', description: i === 0 ? 'Описание' : '', order: i });
     }
-    const first = card.buildPickerPage(many, vasya, 0);
-    assert.deepStrictEqual([first.page, first.pages], [0, 3]);
-    assert.strictEqual(card.PICKER_PAGE_SIZE, 6);
-    assert.strictEqual(sections(first.payload).length, 6);
-    assert.strictEqual(sections(first.payload)[0].components[0].content, '**Игра 0**\nОписание');
+    const emojiOf = game => (game.id === 'p7' ? null : { id: `9${game.id.slice(1).padStart(17, '0')}`, name: `g_${game.id}` });
+    const first = card.buildPickerPage(many, vasya, 0, { emojiOf });
+    assert.deepStrictEqual([first.page, first.pages], [0, 2]);
+    assert.strictEqual(card.PICKER_PAGE_SIZE, 12);
+    // 4 rows of 3 inside the frame
+    const frame = plain(first.payload.components[0]);
+    assert.deepStrictEqual(frame.components.filter(c => c.type === 1).map(row => row.components.length), [3, 3, 3, 3]);
+    assert.deepStrictEqual(toggles(first.payload)[0].emoji, { id: '900000000000000000', name: 'g_p0' });
+    assert.strictEqual(toggles(first.payload)[7].emoji, undefined, 'no icon → no picture, still a button');
     const nav = buttonsIn(first.payload).filter(b => String(b.custom_id).startsWith('game:page'));
-    assert.deepStrictEqual(nav.map(b => [b.label, Boolean(b.disabled)]), [['← Назад', true], ['1 / 3', true], ['Далее →', false]]);
-    const second = card.buildPickerPage(many, vasya, 1);
-    // game 7 has no icon: a text block instead of a section, still with its toggle
-    assert.strictEqual(sections(second.payload).length, 5);
-    assert.strictEqual(toggles(second.payload).length, 6);
-    const last = card.buildPickerPage(many, vasya, 9);
-    assert.deepStrictEqual([last.page, toggles(last.payload).length], [2, 3]);
+    assert.deepStrictEqual(nav.map(b => [b.label, Boolean(b.disabled)]), [['← Назад', true], ['1 / 2', true], ['Далее →', false]]);
+    const last = card.buildPickerPage(many, vasya, 9, { emojiOf });
+    assert.deepStrictEqual([last.page, toggles(last.payload).length], [1, 3]);
+    assert.deepStrictEqual(plain(last.payload.components[0]).components.filter(c => c.type === 1).map(row => row.components.length), [3]);
     assert.deepStrictEqual(buttonsIn(last.payload).filter(b => String(b.custom_id).startsWith('game:page')).map(b => Boolean(b.disabled)), [false, true, true]);
-    for (const p of [0, 1, 2]) assert.ok(card.countComponents(card.buildPickerPage(many, vasya, p).payload) <= 40);
+    for (const p of [0, 1]) assert.ok(card.countComponents(card.buildPickerPage(many, vasya, p, { emojiOf }).payload) <= 40);
 
     // Search: the button opens a form; the answer narrows the cards, the query rides on every button
-    for (const p of [0, 1, 2]) assert.ok(buttonsIn(card.buildPickerPage(many, vasya, p).payload).some(b => b.custom_id === 'game:search' && b.label === '🔍 Найти'));
+    for (const p of [0, 1]) assert.ok(buttonsIn(card.buildPickerPage(many, vasya, p).payload).some(b => b.custom_id === 'game:search' && b.label === '🔍 Найти'));
     const found = card.buildPickerPage(many, vasya, 0, { query: 'игра 1' });
     assert.deepStrictEqual(toggles(found.payload).map(b => b.custom_id), ['p1', 'p10', 'p11', 'p12', 'p13', 'p14'].map(id => `game:toggle:${id}:0:игра 1`));
     assert.match(flat(found.payload).find(c => c.type === 10).content, /Поиск: «игра 1» · найдено 6/);

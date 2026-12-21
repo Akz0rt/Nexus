@@ -3,6 +3,7 @@ const { MessageFlags } = require('discord.js');
 const GameService = require('./GameService');
 const GameCallService = require('./GameCallService');
 const SuggestionService = require('./SuggestionService');
+const GameEmojiService = require('./GameEmojiService');
 const { buildPickerPage, buildSearchModal, buildSuggestModal, chunkGames, plural } = require('./card');
 
 const MISSING_PERMISSIONS = 50013;
@@ -33,12 +34,20 @@ async function usableOf(guild) {
     return GameService.usableGames(guild, await GameService.list(guild.id));
 }
 
+/** A picker page with the role icons on the buttons; missing icons are made in the background */
+function pickerPage(guild, games, member, page, query = '') {
+    if (games.some(game => guild.roles.cache.get(game.roleId)?.icon && !GameEmojiService.emojiFor(guild, game))) {
+        GameEmojiService.sync(guild, games);
+    }
+    return buildPickerPage(games, member, page, { query, emojiOf: game => GameEmojiService.emojiFor(guild, game) });
+}
+
 async function openPicker(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const member = await memberOf(interaction);
     const games = await usableOf(interaction.guild);
     if (games.length === 0) return interaction.editReply({ content: 'Игр пока нет.', allowedMentions: { parse: [] } });
-    const { payload } = buildPickerPage(games, member, 0);
+    const { payload } = pickerPage(interaction.guild, games, member, 0);
     try {
         await interaction.editReply(payload);
     } catch (error) {
@@ -52,7 +61,7 @@ async function openPicker(interaction) {
 async function showPage(interaction, page, query) {
     await interaction.deferUpdate();
     const member = await memberOf(interaction);
-    await interaction.editReply(buildPickerPage(await usableOf(interaction.guild), member, page, { query }).payload);
+    await interaction.editReply(pickerPage(interaction.guild, await usableOf(interaction.guild), member, page, query).payload);
 }
 
 /** «Взять» / «✓ Есть» on a picker card: that one game's role, then the page again */
@@ -81,7 +90,7 @@ async function toggleGame(interaction, gameId, page, query) {
             notice = 'Бот не может выдавать эту роль — напишите модераторам.';
         }
     }
-    await interaction.editReply(buildPickerPage(games, view, page, { query }).payload);
+    await interaction.editReply(pickerPage(guild, games, view, page, query).payload);
     if (notice) await interaction.followUp(ephemeral(notice));
 }
 
@@ -196,5 +205,15 @@ module.exports = {
         };
         await tick();
         cron.schedule('* * * * *', tick);
+
+        // Role icons on the picker buttons: made at start, re-checked hourly (an icon may change)
+        const syncEmojis = async () => {
+            for (const guild of client.guilds.cache.values()) {
+                const games = await GameService.list(guild.id).catch(() => []);
+                await GameEmojiService.sync(guild, GameService.usableGames(guild, games));
+            }
+        };
+        syncEmojis().catch(error => console.error('Games: emoji sync failed:', error.message || error));
+        cron.schedule('17 * * * *', () => syncEmojis().catch(error => console.error('Games: emoji sync failed:', error.message || error)));
     }
 };

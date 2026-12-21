@@ -112,7 +112,7 @@ function buildShowcaseMessage(games, guild, { calls = [] } = {}) {
     return { components: [container], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 
-const PICKER_PAGE_SIZE = 6; // a game is ~5 components, Discord allows 40 per message
+const PICKER_PAGE_SIZE = 12; // 4 rows of 3; Discord allows 40 components per message
 
 const MAX_QUERY = 40; // the query rides on button ids (100 chars max)
 
@@ -121,41 +121,42 @@ function cleanQuery(value) {
     return String(value ?? '').replace(/[:*_`~|\\>#<@\[\]()]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY).trim();
 }
 
+const PICKER_COLUMNS = 3;
+
 /**
- * The picker (ephemeral): a card per game — name, description, role icon — with a
- * «Взять» / «✓ Есть» toggle; 6 games a page; «🔍 Найти» narrows the list (query).
- * page is clamped to the existing pages.
+ * The picker (ephemeral): a grid of game buttons, 3 in a row, 12 a page — the role icon
+ * (as an emoji, emojiOf(game) → { id, name } | { name } | null) and the name; green with
+ * ✓ for the member's games. A click gives or takes that role. «🔍 Найти» narrows the
+ * list (query). page is clamped to the existing pages.
  */
-function buildPickerPage(games, member, page = 0, { query = '' } = {}) {
+function buildPickerPage(games, member, page = 0, { query = '', emojiOf = () => null } = {}) {
     const q = cleanQuery(query);
     const shown = q ? matchGames(games, q) : games;
     const tail = q ? `:${q}` : '';
     const pages = Math.max(1, Math.ceil(shown.length / PICKER_PAGE_SIZE));
     const current = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const mine = games.filter(game => member.roles.cache.has(game.roleId)).length;
     const hint = q
         ? `-# Поиск: «${q}» · найдено ${shown.length}`
-        : '-# «Взять» — роль выдаётся сразу, «✓ Есть» — снять';
+        : `-# Нажмите на игру — роль выдаётся или снимается сразу · ваших игр: ${mine}`;
     const container = new ContainerBuilder()
         .setAccentColor(BRAND)
         .addTextDisplayComponents(t => t.setContent(`### Выбор игр\n${hint}`));
     if (shown.length === 0) {
         container.addTextDisplayComponents(t => t.setContent('Ничего не нашлось. Попробуйте часть названия или первые буквы — например, «cs». Игры нет на сервере — предложите её.'));
     }
-    for (const game of shown.slice(current * PICKER_PAGE_SIZE, (current + 1) * PICKER_PAGE_SIZE)) {
-        const text = `**${game.name}**${game.description ? `\n${game.description}` : ''}`;
-        const icon = iconOf(member.guild, game);
-        if (icon) {
-            container.addSectionComponents(section => section
-                .addTextDisplayComponents(t => t.setContent(text))
-                .setThumbnailAccessory(thumb => thumb.setURL(icon).setDescription(game.name.slice(0, 256))));
-        } else {
-            container.addTextDisplayComponents(t => t.setContent(text));
-        }
-        const held = member.roles.cache.has(game.roleId);
-        container.addActionRowComponents(row => row.setComponents(new ButtonBuilder()
-            .setCustomId(`game:toggle:${game.id}:${current}${tail}`)
-            .setLabel(held ? '✓ Есть' : 'Взять')
-            .setStyle(held ? ButtonStyle.Success : ButtonStyle.Secondary)));
+    const onPage = shown.slice(current * PICKER_PAGE_SIZE, (current + 1) * PICKER_PAGE_SIZE);
+    for (let i = 0; i < onPage.length; i += PICKER_COLUMNS) {
+        container.addActionRowComponents(row => row.setComponents(onPage.slice(i, i + PICKER_COLUMNS).map(game => {
+            const held = member.roles.cache.has(game.roleId);
+            const button = new ButtonBuilder()
+                .setCustomId(`game:toggle:${game.id}:${current}${tail}`)
+                .setLabel(`${held ? '✓ ' : ''}${game.name}`.slice(0, 80))
+                .setStyle(held ? ButtonStyle.Success : ButtonStyle.Secondary);
+            const emoji = emojiOf(game);
+            if (emoji) button.setEmoji(emoji);
+            return button;
+        })));
     }
     const buttons = [];
     if (pages > 1) {
