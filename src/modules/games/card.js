@@ -1,10 +1,37 @@
 const {
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, MediaGalleryBuilder, MessageFlags,
+    SeparatorBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, TextDisplayBuilder
 } = require('discord.js');
 
 const BRAND = 0x2ec4ff;
 const OPTIONS_PER_SELECT = 25;
 const MAX_SELECTS = 5;
+const GALLERY_SIZE = 10;
+const ICON_SIZE = 256;
+
+/** Every component of a payload, nested ones included (Discord allows 40 per message) */
+function countComponents(payload) {
+    const walk = node => {
+        const json = typeof node?.toJSON === 'function' ? node.toJSON() : node;
+        if (!json || typeof json !== 'object') return 0;
+        return (json.type ? 1 : 0)
+            + (json.components || []).reduce((sum, child) => sum + walk(child), 0)
+            + (json.accessory ? walk(json.accessory) : 0);
+    };
+    return (payload.components || []).reduce((sum, c) => sum + walk(c), 0);
+}
+
+/** 1 игра · 2 игры · 5 игр */
+function gamesCount(n) {
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    const word = mod10 === 1 && mod100 !== 11 ? 'игра' : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? 'игры' : 'игр';
+    return `${n} ${word}`;
+}
+
+function iconOf(guild, game) {
+    return guild.roles.cache.get(game.roleId)?.iconURL?.({ size: ICON_SIZE }) || null;
+}
 
 /** '🎯 Valorant' — plain text for selects and autocomplete */
 function gameLabel(game) {
@@ -20,20 +47,25 @@ function chunkGames(games) {
     return chunks;
 }
 
-/** The showcase: every usable game with its emoji, name and description; one button */
-function buildShowcaseMessage(games) {
-    const lines = games.map(game => {
-        const head = `${game.emoji ? `${game.emoji} ` : ''}**${game.name}**`;
-        return game.description ? `${head} — ${game.description}` : head;
-    });
-    const embed = new EmbedBuilder()
-        .setColor(BRAND)
-        .setTitle('Игровые роли')
-        .setDescription(`Отметьте игры, в которые играете — вас будут звать через \`/play\`.\n\n${lines.join('\n')}`.slice(0, 4096));
-    const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('game:pick').setLabel('Выбрать игры').setStyle(ButtonStyle.Primary)
-    );
-    return { embeds: [embed], components: [row], allowedMentions: { parse: [] } };
+/** The showcase: only the game role icons, in galleries of 10, and one button */
+function buildShowcaseMessage(games, guild) {
+    const withIcon = games.map(game => ({ game, icon: iconOf(guild, game) })).filter(g => g.icon);
+    const without = games.filter(game => !iconOf(guild, game));
+    const container = new ContainerBuilder()
+        .setAccentColor(BRAND)
+        .addTextDisplayComponents(t => t.setContent('## Игровые роли\n-# Отметьте свои игры — вас будут звать через `/play`'));
+    for (let i = 0; i < withIcon.length; i += GALLERY_SIZE) {
+        container.addMediaGalleryComponents(gallery => gallery.addItems(...withIcon.slice(i, i + GALLERY_SIZE)
+            .map(({ game, icon }) => item => item.setURL(icon).setDescription(game.name.slice(0, 256)))));
+    }
+    if (without.length) container.addTextDisplayComponents(t => t.setContent(without.map(g => `**${g.name}**`).join(' · ')));
+    container
+        .addSeparatorComponents(sep => sep)
+        .addTextDisplayComponents(t => t.setContent(`-# ${gamesCount(games.length)} · роль выдаётся сразу`))
+        .addActionRowComponents(row => row.setComponents(
+            new ButtonBuilder().setCustomId('game:pick').setLabel('Выбрать игры').setStyle(ButtonStyle.Primary)
+        ));
+    return { components: [container], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 
 /** Ephemeral picker: one multi-select per 25 games, the member's games pre-selected */
@@ -113,4 +145,4 @@ function buildCallMessage(call, guild, { ping = false } = {}) {
     };
 }
 
-module.exports = { BRAND, gameLabel, chunkGames, buildShowcaseMessage, buildPickerReply, buildCallMessage, stamp };
+module.exports = { BRAND, ICON_SIZE, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildPickerReply, buildCallMessage, stamp };

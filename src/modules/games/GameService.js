@@ -13,6 +13,7 @@ const MAX_COOLDOWN = 24 * 60;
 const CUSTOM_EMOJI_RE = /^<a?:\w{2,32}:(\d{17,20})>$/;
 const RGI_EMOJI_RE = /^\p{RGI_Emoji}$/v;
 const SHOWCASE_ID = 'showcase';
+const SHOWCASE_FORMAT = 'v2';
 const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
 /** '' | unicode emoji | custom emoji of this server; null = invalid */
@@ -213,9 +214,10 @@ class GameService {
         const games = this.usableGames(guild, await this.list(guild.id));
         if (games.length === 0) return { ok: false, code: 'no_games' };
 
-        const payload = buildShowcaseMessage(games);
+        const payload = buildShowcaseMessage(games, guild);
         const old = await this.getShowcase(guild.id);
-        const existing = old?.channelId === channel.id ? await this.fetchShowcaseMessage(guild, old) : null;
+        // An old-format message can't become the new one: it is posted again
+        const existing = old?.channelId === channel.id && old.format === SHOWCASE_FORMAT ? await this.fetchShowcaseMessage(guild, old) : null;
         let messageId;
         if (existing) {
             await existing.edit(payload);
@@ -224,7 +226,7 @@ class GameService {
             if (old?.messageId) await guild.channels.cache.get(old.channelId)?.messages.delete(old.messageId).catch(() => {});
             messageId = (await channel.send(payload)).id;
         }
-        const showcase = await this.saveShowcase({ guildId: guild.id, channelId: channel.id, messageId, publishedBy: actor.id });
+        const showcase = await this.saveShowcase({ guildId: guild.id, channelId: channel.id, messageId, format: SHOWCASE_FORMAT, publishedBy: actor.id });
         await this.log(guild.id, 'game.showcase_published', actor, source, { channelId: channel.id, gameCount: games.length });
         return { ok: true, showcase };
     }
@@ -235,7 +237,15 @@ class GameService {
         if (!showcase) return 'none';
         const message = await this.fetchShowcaseMessage(guild, showcase);
         if (!message) return 'missing';
-        await message.edit(buildShowcaseMessage(this.usableGames(guild, await this.list(guild.id))));
+        const payload = buildShowcaseMessage(this.usableGames(guild, await this.list(guild.id)), guild);
+        if (showcase.format === SHOWCASE_FORMAT) {
+            await message.edit(payload);
+        } else {
+            const channel = guild.channels.cache.get(showcase.channelId);
+            const posted = await channel.send(payload);
+            await channel.messages.delete(showcase.messageId).catch(() => {});
+            await this.saveShowcase({ ...showcase, messageId: posted.id, format: SHOWCASE_FORMAT });
+        }
         return 'updated';
     }
 

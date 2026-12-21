@@ -4,7 +4,7 @@
 // picking games changes only game roles of the submitted select.
 
 const assert = require('assert');
-const { ChannelType, Collection, PermissionFlagsBits } = require('discord.js');
+const { ChannelType, Collection, MessageFlags, PermissionFlagsBits } = require('discord.js');
 
 const AuditLogService = require('../src/services/AuditLogService');
 const GameService = require('../src/modules/games/GameService');
@@ -56,7 +56,7 @@ guild.channels.cache.set(TEXT, textChannel);
 const role = (id, position, extra = {}) => {
     const r = {
         id, name: '', position, managed: false, editable: true, mentionable: true, color: 0xff4655,
-        hexColor: '#ff4655', permissions: { has: () => false }, iconURL: () => `https://cdn/${id}.png`, ...extra
+        hexColor: '#ff4655', permissions: { has: () => false }, iconURL: ({ size } = {}) => `https://cdn/${id}.png?${size}`, ...extra
     };
     guild.roles.cache.set(id, r);
     return r;
@@ -131,6 +131,22 @@ async function catalog() {
 
 const card = require('../src/modules/games/card');
 
+// V2 payload helpers
+const plain = c => (typeof c?.toJSON === 'function' ? c.toJSON() : c);
+const view = payload => plain(payload.components.find(c => plain(c).type === 17));
+function walk(node, out = []) {
+    node = plain(node);
+    if (!node || typeof node !== 'object') return out;
+    if (node.type) out.push(node);
+    for (const child of node.components || []) walk(child, out);
+    if (node.accessory) walk(node.accessory, out);
+    return out;
+}
+const all = payload => payload.components.flatMap(c => walk(c));
+const galleryItems = payload => all(payload).filter(c => c.type === 12).flatMap(g => g.items.map(i => [i.media.url, i.description]));
+const buttonsOf = payload => all(payload).filter(c => c.type === 2);
+const texts = payload => all(payload).filter(c => c.type === 10).map(c => c.content);
+
 async function showcase() {
     docs.clear();
     assert.strictEqual((await GameService.publishShowcase(guild, TEXT, mod, 'panel')).code, 'no_games');
@@ -142,31 +158,43 @@ async function showcase() {
 
     const published = await GameService.publishShowcase(guild, TEXT, mod, 'panel');
     assert.ok(published.ok);
+    assert.strictEqual(published.showcase.format, 'v2');
     const payload = sent.at(-1);
-    const text = payload.embeds[0].data.description;
-    assert.match(text, /🎯 \*\*Valorant\*\* — Ранкед/);
-    assert.match(text, /\*\*Counter-Strike 2\*\*/);
-    assert.strictEqual(payload.components[0].components[0].data.custom_id, 'game:pick');
+    assert.ok(payload.flags & MessageFlags.IsComponentsV2, 'new message format');
+    assert.strictEqual(payload.content, undefined);
+    assert.strictEqual(payload.embeds, undefined);
     assert.deepStrictEqual(payload.allowedMentions, { parse: [] });
+    const container = view(payload);
+    assert.strictEqual(container.type, 17);
+    assert.strictEqual(container.accent_color, 0x2ec4ff);
+    assert.match(container.components[0].content, /Игровые роли/);
+    assert.deepStrictEqual(galleryItems(payload), [[`https://cdn/${VAL}.png?256`, 'Valorant'], [`https://cdn/${CS}.png?256`, 'Counter-Strike 2']]);
+    const button = buttonsOf(payload).find(b => b.custom_id === 'game:pick');
+    assert.strictEqual(button.label, 'Выбрать игры');
+    assert.ok(texts(payload).some(t => /2 игры/.test(t)));
     const described = await GameService.describeShowcase(guild);
     assert.strictEqual(described.state, 'published');
     assert.strictEqual(described.messageUrl, `https://discord.com/channels/${guild.id}/${TEXT}/${published.showcase.messageId}`);
 
     // A catalog change edits the showcase in place
     const message = messages.get(published.showcase.messageId);
-    await GameService.update(guild, val.id, { roleId: VAL, name: 'Valorant', emoji: '🎯', description: 'Ранкед и анрейтед' }, mod, 'panel');
+    await GameService.update(guild, val.id, { roleId: VAL, name: 'Valorant 5×5', emoji: '🎯', description: 'Ранкед и анрейтед' }, mod, 'panel');
     assert.strictEqual(message.edits, 1);
-    assert.match(message.payload.embeds[0].data.description, /Ранкед и анрейтед/);
+    assert.strictEqual(galleryItems(message.payload)[0][1], 'Valorant 5×5');
     assert.strictEqual(sent.length, 1, 'no second message');
 
     // Re-publishing into the same channel edits too
     await GameService.publishShowcase(guild, TEXT, mod, 'panel');
     assert.strictEqual(sent.length, 1);
 
-    // A game whose role was deleted is left out of the showcase
+    // A game whose role was deleted is left out; a role without icon is listed as text
     guild.roles.cache.delete(CS);
     assert.strictEqual(await GameService.refreshShowcase(guild), 'updated');
-    assert.doesNotMatch(message.payload.embeds[0].data.description, /Counter-Strike/);
+    assert.deepStrictEqual(galleryItems(message.payload).map(i => i[1]), ['Valorant 5×5']);
+    role(CS, 2, { iconURL: () => null });
+    await GameService.refreshShowcase(guild);
+    assert.deepStrictEqual(galleryItems(message.payload).map(i => i[1]), ['Valorant 5×5']);
+    assert.ok(texts(message.payload).some(t => t.includes('Counter-Strike 2')), 'icon-less game by name');
     role(CS, 2);
 
     // Message deleted by hand → missing, no auto-repost
@@ -176,6 +204,28 @@ async function showcase() {
     assert.strictEqual(sent.length, 1);
     await GameService.publishShowcase(guild, TEXT, mod, 'panel');
     assert.strictEqual(sent.length, 2, 'publish again posts a new message');
+
+    // A showcase posted in the old format is deleted and posted again in the new one
+    const current = await GameService.getShowcase(guild.id);
+    await GameService.saveShowcase({ ...current, format: undefined });
+    const oldId = current.messageId;
+    assert.strictEqual(await GameService.refreshShowcase(guild), 'updated');
+    assert.ok(!messages.has(oldId), 'old message removed');
+    assert.strictEqual(sent.length, 3);
+    const reposted = await GameService.getShowcase(guild.id);
+    assert.notStrictEqual(reposted.messageId, oldId);
+    assert.strictEqual(reposted.format, 'v2');
+
+    // 15 games: galleries of 10 + 5, within Discord's 40 components
+    docs.clear();
+    for (let i = 0; i < 15; i++) {
+        const roleId = `52000000000000${String(i).padStart(4, '0')}`;
+        role(roleId, 1);
+        await GameService.save({ id: `s${i}`, guildId: guild.id, kind: 'game', roleId, name: `Игра ${i}`, emoji: '', description: '', order: i, cooldownMinutes: 20, createdAt: '2026-12-21' });
+    }
+    const big = card.buildShowcaseMessage(GameService.usableGames(guild, await GameService.list(guild.id)), guild);
+    assert.deepStrictEqual(view(big).components.filter(c => c.type === 12).map(g => g.items.length), [10, 5]);
+    assert.ok(card.countComponents(big) <= 40, `components: ${card.countComponents(big)}`);
 }
 
 function pickMember(id, roleIds) {
