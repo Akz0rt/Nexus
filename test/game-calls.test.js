@@ -1,0 +1,194 @@
+// Standalone test (no test framework configured): run with `node test/game-calls.test.js`
+// /play calls: only holders of the game role call; one call per game per cooldown (closing
+// early does not reset it, Manage Roles skips it); the ping is in the content with the game
+// name; «Я в деле» survives a concurrent click; overdue cards close after a restart.
+
+const assert = require('assert');
+const { ChannelType, Collection, PermissionFlagsBits } = require('discord.js');
+
+const GameService = require('../src/modules/games/GameService');
+const GameCallService = require('../src/modules/games/GameCallService');
+const { makeGuild, makeMember } = require('./fake-voice-guild');
+
+const VASYA = '200000000000000001';
+const PETYA = '200000000000000002';
+const KOLYA = '200000000000000003';
+const STRANGER = '200000000000000004';
+const MANAGER = '200000000000000005';
+const MANAGER_NO_ROLE = '200000000000000006';
+const MOD = '200000000000000007';
+const TEXT = '600000000000000001';
+const VOICE = '600000000000000002';
+const VAL = '500000000000000001';
+const T0 = Date.parse('2026-12-21T18:00:00Z');
+
+// ---- in-memory calls with etags ----
+const calls = new Map();
+let version = 0;
+let raceOnce = null; // (doc) => void — someone else writes between our read and our replace
+GameCallService.initialize = async () => {};
+GameCallService.readRaw = async (guildId, id) => {
+    const saved = calls.get(id);
+    return saved && saved.doc.guildId === guildId ? { doc: structuredClone(saved.doc), etag: saved.etag } : null;
+};
+GameCallService.writeRaw = async (doc, etag) => {
+    const saved = calls.get(doc.id);
+    if (raceOnce && saved) {
+        const race = raceOnce;
+        raceOnce = null;
+        race(saved.doc);
+        saved.etag = `e${++version}`;
+        throw Object.assign(new Error('precondition'), { code: 412 });
+    }
+    if (etag ? saved?.etag !== etag : saved) throw Object.assign(new Error('race'), { code: etag ? 412 : 409 });
+    calls.set(doc.id, { doc: structuredClone(doc), etag: `e${++version}` });
+};
+GameCallService.lastCall = async (guildId, gameId) => [...calls.values()].map(c => c.doc)
+    .filter(c => c.guildId === guildId && c.gameId === gameId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
+GameCallService.openDue = async (guildId, nowIso) => [...calls.values()].map(c => structuredClone(c.doc))
+    .filter(c => c.guildId === guildId && c.status === 'open' && c.closesAt <= nowIso);
+
+const guild = makeGuild();
+const sent = [];
+const messages = new Map();
+const channel = {
+    id: TEXT, name: 'поиск', type: ChannelType.GuildText, guild,
+    permissionsFor: target => ({ has: flag => flag !== PermissionFlagsBits.ManageMessages || target?.id === MOD || target?.id === 'bot' }),
+    send: async payload => {
+        sent.push(payload);
+        const message = { id: `80000000000000000${sent.length}`, payload, edits: [] };
+        message.edit = async next => { message.payload = next; message.edits.push(next); };
+        messages.set(message.id, message);
+        return message;
+    },
+    messages: { fetch: async id => messages.get(id) || Promise.reject(Object.assign(new Error('Unknown Message'), { code: 10008 })) }
+};
+guild.channels.cache.set(TEXT, channel);
+guild.channels.cache.set(VOICE, { id: VOICE, name: 'Игровая-2', type: ChannelType.GuildVoice });
+const VAL_ROLE = {
+    id: VAL, name: '', position: 1, managed: false, editable: true, mentionable: true, color: 0xff4655,
+    hexColor: '#ff4655', permissions: { has: () => false }, iconURL: () => 'https://cdn/val.png'
+};
+guild.roles.cache.set(VAL, VAL_ROLE);
+const manageRoles = flag => flag === PermissionFlagsBits.ManageRoles;
+const vasya = makeMember(guild, VASYA, { roleIds: [VAL] });
+makeMember(guild, PETYA, { roleIds: [VAL] });
+const stranger = makeMember(guild, STRANGER, {});
+const manager = makeMember(guild, MANAGER, { roleIds: [VAL], perms: manageRoles });
+const managerNoRole = makeMember(guild, MANAGER_NO_ROLE, { perms: manageRoles });
+const mod = makeMember(guild, MOD, {});
+const client = { guilds: { cache: new Collection([[guild.id, guild]]) } };
+
+const game = { id: 'g-val', guildId: guild.id, kind: 'game', roleId: VAL, name: 'Valorant', emoji: '🎯', description: '', order: 0, cooldownMinutes: 20 };
+
+async function calling() {
+    assert.strictEqual((await GameCallService.check(guild, stranger, game, T0)).code, 'no_role');
+    assert.strictEqual((await GameCallService.check(guild, managerNoRole, game, T0)).code, 'no_role', 'managers still need the role');
+
+    let r = await GameCallService.start(guild, channel, vasya, game, { comment: 'Нужно двое', voiceChannelId: VOICE }, T0);
+    assert.ok(r.ok);
+    const payload = sent.at(-1);
+    assert.strictEqual(payload.content, `<@&${VAL}> 🎯 **Valorant** — зовёт <@${VASYA}>`);
+    assert.deepStrictEqual(payload.allowedMentions, { roles: [VAL] });
+    const embed = payload.embeds[0].data;
+    assert.strictEqual(embed.title, 'Valorant');
+    assert.match(embed.description, new RegExp(`<@${VASYA}> собирает игру`));
+    assert.match(embed.description, /> Нужно двое/);
+    assert.deepStrictEqual(embed.fields.map(f => [f.name, f.value]), [['Голос', `<#${VOICE}>`], ['Откликнулись · 0', 'пока никого']]);
+    assert.strictEqual(embed.thumbnail.url, 'https://cdn/val.png');
+    assert.strictEqual(embed.color, 0xff4655);
+    const buttons = payload.components[0].components.map(b => b.data);
+    assert.deepStrictEqual(buttons.map(b => b.label), ['Я в деле', 'Зайти в голос', 'Закрыть']);
+    assert.strictEqual(buttons[0].custom_id, `game:join:${r.call.id}`);
+    assert.strictEqual(buttons[1].url, `https://discord.com/channels/${guild.id}/${VOICE}`);
+    assert.strictEqual(buttons[2].custom_id, `game:close:${r.call.id}`);
+    assert.strictEqual(r.call.closesAt, new Date(T0 + GameCallService.CALL_OPEN_MS).toISOString());
+    assert.strictEqual(GameCallService.CALL_OPEN_MS, 2 * 60 * 60 * 1000);
+
+    // Cooldown: 20 min from the call, closing early does not reset it, Manage Roles skips it
+    assert.ok((await GameCallService.close(guild, r.call.id, vasya)).ok);
+    const cd = await GameCallService.check(guild, vasya, game, T0 + 12 * 60_000);
+    assert.deepStrictEqual([cd.code, cd.availableAt, cd.lastCall.id], ['cooldown', new Date(T0 + 20 * 60_000).toISOString(), r.call.id]);
+    assert.strictEqual((await GameCallService.start(guild, channel, vasya, game, {}, T0 + 60_000)).code, 'cooldown');
+    assert.ok((await GameCallService.check(guild, manager, game, T0 + 60_000)).ok);
+    assert.ok((await GameCallService.check(guild, vasya, game, T0 + 20 * 60_000)).ok);
+
+    // No voice → no link button
+    r = await GameCallService.start(guild, channel, vasya, game, {}, T0 + 21 * 60_000);
+    assert.deepStrictEqual(sent.at(-1).components[0].components.map(b => b.data.label), ['Я в деле', 'Закрыть']);
+    assert.strictEqual(sent.at(-1).embeds[0].data.fields.length, 1);
+    return r.call;
+}
+
+async function responders(call) {
+    // Kolya answers at the same moment as Petya: both stay in the list
+    raceOnce = doc => doc.responders.push(KOLYA);
+    let res = await GameCallService.toggleJoin(guild.id, call.id, PETYA);
+    assert.ok(res.ok && res.joined);
+    assert.deepStrictEqual([...calls.get(call.id).doc.responders].sort(), [KOLYA, PETYA].sort());
+    res = await GameCallService.toggleJoin(guild.id, call.id, PETYA);
+    assert.strictEqual(res.joined, false);
+    assert.deepStrictEqual(calls.get(call.id).doc.responders, [KOLYA]);
+    assert.strictEqual((await GameCallService.toggleJoin(guild.id, 'nope', PETYA)).code, 'call_not_found');
+
+    // The card shows them; edits never ping
+    const view = GameCallService.buildCard(guild, res.call);
+    assert.deepStrictEqual(view.allowedMentions, { parse: [] });
+    assert.strictEqual(view.embeds[0].data.fields.at(-1).name, 'Откликнулись · 1');
+    assert.strictEqual(view.embeds[0].data.fields.at(-1).value, `<@${KOLYA}>`);
+}
+
+async function closing(call) {
+    assert.strictEqual((await GameCallService.close(guild, call.id, stranger)).code, 'forbidden');
+    // Moderator (Manage Messages in the channel) may close
+    const res = await GameCallService.close(guild, call.id, mod);
+    assert.ok(res.ok);
+    const message = messages.get(call.messageId);
+    const last = message.edits.at(-1);
+    assert.deepStrictEqual(last.components, []);
+    assert.strictEqual(last.embeds[0].data.footer.text, 'Сбор закрыт');
+    assert.deepStrictEqual(last.allowedMentions, { parse: [] });
+    assert.strictEqual((await GameCallService.toggleJoin(guild.id, call.id, PETYA)).code, 'call_closed');
+}
+
+async function afterRestart() {
+    const r = await GameCallService.start(guild, channel, manager, game, {}, T0 + 60 * 60_000);
+    assert.strictEqual(await GameCallService.closeDue(client, T0 + 60 * 60_000 + 60_000), 0, 'not due yet');
+    // A click after 2 h but before the tick is refused
+    assert.strictEqual((await GameCallService.toggleJoin(guild.id, r.call.id, PETYA, T0 + 4 * 3600_000)).code, 'call_closed');
+    assert.strictEqual(await GameCallService.closeDue(client, T0 + 4 * 3600_000), 1);
+    assert.strictEqual(calls.get(r.call.id).doc.status, 'closed');
+    assert.deepStrictEqual(messages.get(r.call.messageId).edits.at(-1).components, []);
+    // The card message was deleted by hand: still closed, no throw
+    const r2 = await GameCallService.start(guild, channel, manager, game, {}, T0 + 5 * 3600_000);
+    messages.delete(r2.call.messageId);
+    assert.strictEqual(await GameCallService.closeDue(client, T0 + 8 * 3600_000), 1);
+}
+
+async function refusals() {
+    VAL_ROLE.mentionable = false;
+    guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.MentionEveryone };
+    assert.strictEqual((await GameCallService.check(guild, vasya, game, T0 + 9 * 3600_000)).code, 'ping_blocked');
+    guild.members.me.permissions = { has: () => true };
+    VAL_ROLE.mentionable = true;
+    const before = sent.length;
+    channel.permissionsFor = () => ({ has: flag => flag !== PermissionFlagsBits.SendMessages });
+    assert.strictEqual((await GameCallService.start(guild, channel, vasya, game, {}, T0 + 9 * 3600_000)).code, 'bot_cannot_channel');
+    assert.strictEqual(sent.length, before);
+    guild.roles.cache.delete(VAL);
+    assert.strictEqual((await GameCallService.check(guild, vasya, game, T0 + 9 * 3600_000)).code, 'role_gone');
+}
+
+(async () => {
+    const call = await calling();
+    await responders(call);
+    await closing(call);
+    await afterRestart();
+    await refusals();
+    assert.ok(GameService, 'loads with the catalog');
+    console.log('game-calls: ok');
+})().catch(error => {
+    console.error(error);
+    process.exit(1);
+});

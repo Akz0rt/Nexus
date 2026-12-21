@@ -61,4 +61,56 @@ function buildPickerReply(games, member) {
     };
 }
 
-module.exports = { BRAND, gameLabel, chunkGames, buildShowcaseMessage, buildPickerReply };
+const SHOWN_RESPONDERS = 30;
+
+function stamp(iso, style) {
+    return `<t:${Math.floor(Date.parse(iso) / 1000)}:${style}>`;
+}
+
+/**
+ * A /play card. The ping is in the content, next to the game name (the role itself has no
+ * name), so the chat line and the push notification say which game. Only the first send
+ * pings; edits never do.
+ */
+function buildCallMessage(call, guild, { ping = false } = {}) {
+    const role = guild.roles.cache.get(call.roleId);
+    const emoji = call.gameEmoji ? `${call.gameEmoji} ` : '';
+    const open = call.status === 'open';
+    const lines = [`<@${call.callerId}> собирает игру`];
+    if (call.comment) lines.push(`> ${call.comment.replace(/\n/g, ' ')}`);
+    if (open) lines.push('', `Сбор закроется ${stamp(call.closesAt, 'R')}`);
+
+    const responders = call.responders || [];
+    const shown = responders.slice(0, SHOWN_RESPONDERS).map(id => `<@${id}>`).join(', ');
+    const embed = new EmbedBuilder()
+        .setColor(role?.color || BRAND)
+        .setTitle(call.gameName)
+        .setDescription(lines.join('\n'));
+    if (call.voiceChannelId) embed.addFields({ name: 'Голос', value: `<#${call.voiceChannelId}>` });
+    embed.addFields({
+        name: `Откликнулись · ${responders.length}`,
+        value: responders.length ? shown + (responders.length > SHOWN_RESPONDERS ? ` и ещё ${responders.length - SHOWN_RESPONDERS}` : '') : 'пока никого'
+    });
+    const icon = role?.iconURL?.();
+    if (icon) embed.setThumbnail(icon);
+    if (!open) embed.setFooter({ text: 'Сбор закрыт' });
+
+    const buttons = [new ButtonBuilder().setCustomId(`game:join:${call.id}`).setLabel('Я в деле').setStyle(ButtonStyle.Success)];
+    if (call.voiceChannelId) {
+        buttons.push(new ButtonBuilder()
+            .setLabel('Зайти в голос')
+            .setEmoji('🔊')
+            .setStyle(ButtonStyle.Link)
+            .setURL(`https://discord.com/channels/${guild.id}/${call.voiceChannelId}`));
+    }
+    buttons.push(new ButtonBuilder().setCustomId(`game:close:${call.id}`).setLabel('Закрыть').setStyle(ButtonStyle.Secondary));
+
+    return {
+        content: `<@&${call.roleId}> ${emoji}**${call.gameName}** — зовёт <@${call.callerId}>`,
+        embeds: [embed],
+        components: open ? [new ActionRowBuilder().addComponents(buttons)] : [],
+        allowedMentions: ping ? { roles: [call.roleId] } : { parse: [] }
+    };
+}
+
+module.exports = { BRAND, gameLabel, chunkGames, buildShowcaseMessage, buildPickerReply, buildCallMessage, stamp };
