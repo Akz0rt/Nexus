@@ -161,6 +161,13 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
         assert.strictEqual(rejected.status, 200);
         assert.deepStrictEqual((await call('GET', '/games')).body.suggestions, []);
 
+        // How long /play calls stay open (their cards are deleted then)
+        assert.deepStrictEqual((await call('GET', '/games')).body.settings, { callOpenMinutes: 120 });
+        assert.strictEqual((await call('PUT', '/games/settings', { callOpenMinutes: 10 })).body.error, 'invalid_call_open');
+        const settings = await call('PUT', '/games/settings', { callOpenMinutes: 240 });
+        assert.deepStrictEqual([settings.status, settings.body.settings], [200, { callOpenMinutes: 240 }]);
+        assert.deepStrictEqual((await call('GET', '/games')).body.settings, { callOpenMinutes: 240 });
+
         // The role routes below still work
         assert.strictEqual((await call('GET', `/${VAL}/members`)).status, 200);
         console.log('game-roles routes: ok');

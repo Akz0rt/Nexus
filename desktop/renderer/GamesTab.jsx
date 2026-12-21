@@ -219,6 +219,41 @@ function RejectDialog({ guildId, suggestion, onClose, toast }) {
     );
 }
 
+const CALL_OPEN_CHOICES = [30, 60, 90, 120, 180, 240, 360, 480, 720];
+const hoursLabel = minutes => (minutes < 60 ? `${minutes} минут` : minutes === 60 ? '1 час'
+    : minutes % 60 ? `${(minutes / 60).toString().replace('.', ',')} часа`
+        : `${minutes / 60} ${[2, 3, 4].includes(minutes / 60) ? 'часа' : 'часов'}`);
+
+/** How long a /play call stays open; then its card is deleted */
+function CallSettingsBlock({ guildId, settings, toast, onChanged }) {
+    const [busy, setBusy] = useState(false);
+    const choices = CALL_OPEN_CHOICES.includes(settings.callOpenMinutes) ? CALL_OPEN_CHOICES : [...CALL_OPEN_CHOICES, settings.callOpenMinutes].sort((a, b) => a - b);
+    const change = async event => {
+        setBusy(true);
+        const result = await apiPut(`/guilds/${guildId}/roles/games/settings`, { callOpenMinutes: Number(event.target.value) });
+        setBusy(false);
+        if (!result.ok) {
+            toast(describeError(result), { tone: 'error' });
+            return;
+        }
+        toast('Срок сборов сохранён');
+        onChanged();
+    };
+    return (
+        <div className="preset">
+            <div className="preset-head">
+                <strong>Сборы /play</strong>
+            </div>
+            <p className="muted small">Сколько открыт сбор. Потом, или как только его закроют, бот удаляет карточку из чата. Новый срок действует для новых сборов.</p>
+            <div className="toolbar">
+                <select value={settings.callOpenMinutes} disabled={busy} onChange={change} aria-label="Сколько открыт сбор">
+                    {choices.map(m => <option key={m} value={m}>{hoursLabel(m)}</option>)}
+                </select>
+            </div>
+        </div>
+    );
+}
+
 function ShowcaseBlock({ guildId, data, toast, onChanged }) {
     const [channelId, setChannelId] = useState(data.showcase.channelId || data.channels[0]?.id || '');
     const [busy, setBusy] = useState(false);
@@ -304,6 +339,7 @@ export default function GamesTab({ guildId, revision, toast }) {
                 <SuggestionsBlock items={data.suggestions} onApprove={suggestion => setDialog({ game: null, suggestion })} onReject={setRejecting} />
             )}
             {data && <ShowcaseBlock key={`${data.showcase.state}-${data.showcase.channelId}`} guildId={guildId} data={data} toast={toast} onChanged={reload} />}
+            {data?.settings && <CallSettingsBlock guildId={guildId} settings={data.settings} toast={toast} onChanged={reload} />}
             {data && items.length === 0 && (
                 <div className="empty"><h2>Игр пока нет</h2><p>Добавьте игру и выберите её роль — по иконке. Потом опубликуйте витрину.</p></div>
             )}

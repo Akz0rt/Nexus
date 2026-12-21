@@ -159,12 +159,12 @@ async function close(interaction, callId) {
     await interaction.deferUpdate();
     const member = await memberOf(interaction);
     await serial(callId, async () => {
-        const result = await GameCallService.close(interaction.guild, callId, member, { editCard: false });
+        const result = await GameCallService.close(interaction.guild, callId, member);
         if (!result.ok) {
             const text = result.code === 'forbidden' ? 'Закрыть может тот, кто звал, или модератор.' : 'Этой карточки больше нет.';
             return interaction.followUp(ephemeral(text));
         }
-        await interaction.editReply(GameCallService.buildCard(interaction.guild, result.call));
+        // The card is deleted by close(): nothing to redraw
     });
 }
 

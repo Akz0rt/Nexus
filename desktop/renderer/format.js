@@ -63,6 +63,7 @@ export const ACTION_LABELS = {
     'game.reordered': 'Порядок игр изменён',
     'game.showcase_published': 'Витрина игр опубликована',
     'game.suggested': 'Участник предложил игру',
+    'game.settings_updated': 'Срок сборов /play изменён',
     'game.suggestion_approved': 'Предложение игры одобрено',
     'game.suggestion_rejected': 'Предложение игры отклонено',
     'birthday.set': 'День рождения указан',

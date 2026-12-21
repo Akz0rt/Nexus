@@ -16,6 +16,10 @@ const CUSTOM_EMOJI_RE = /^<a?:\w{2,32}:(\d{17,20})>$/;
 const RGI_EMOJI_RE = /^\p{RGI_Emoji}$/v;
 const SHOWCASE_ID = 'showcase';
 const SHOWCASE_FORMAT = 'v2';
+const SETTINGS_ID = 'settings';
+const DEFAULT_CALL_OPEN = 120; // minutes a /play call stays open; then its card is deleted
+const MIN_CALL_OPEN = 30;
+const MAX_CALL_OPEN = 720;
 const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
 /** '' | unicode emoji | custom emoji of this server; null = invalid */
@@ -203,6 +207,24 @@ class GameService {
     /** Games members may pick and call: the role exists, the bot can give it, it is safe */
     usableGames(guild, games) {
         return games.filter(game => !this.problemsOf(guild, game).some(p => p !== 'ping_blocked'));
+    }
+
+    /** Server settings of game roles: { callOpenMinutes } */
+    async getSettings(guildId) {
+        const doc = await this.get(guildId, SETTINGS_ID);
+        return { callOpenMinutes: doc?.callOpenMinutes ?? DEFAULT_CALL_OPEN };
+    }
+
+    async saveSettings(guild, body, actor, source) {
+        const actorMember = await this.fetchActor(guild, actor);
+        if (!actorMember) return { ok: false, code: 'forbidden' };
+        const minutes = typeof body.callOpenMinutes === 'number' ? body.callOpenMinutes : NaN;
+        if (!Number.isInteger(minutes) || minutes < MIN_CALL_OPEN || minutes > MAX_CALL_OPEN) {
+            return { ok: false, field: 'callOpenMinutes', code: 'invalid_call_open' };
+        }
+        await this.save({ id: SETTINGS_ID, guildId: guild.id, kind: 'settings', callOpenMinutes: minutes });
+        await this.log(guild.id, 'game.settings_updated', actor, source, { callOpenMinutes: minutes });
+        return { ok: true, settings: { callOpenMinutes: minutes } };
     }
 
     async getShowcase(guildId) {

@@ -43,7 +43,9 @@ async function refusal(guild, game, result) {
     }
     if (result.code === 'cooldown') {
         const last = result.lastCall;
-        const link = last?.messageId ? ` — [к карточке](https://discord.com/channels/${guild.id}/${last.channelId}/${last.messageId})` : '';
+        // Closed cards are deleted: link only to one still open
+        const open = last?.status === 'open' && Date.parse(last.closesAt) > Date.now();
+        const link = open && last.messageId ? ` — [к карточке](https://discord.com/channels/${guild.id}/${last.channelId}/${last.messageId})` : '';
         return `${game.name} звали ${stamp(last.createdAt, 'R')}. Снова можно ${stamp(result.availableAt, 'R')}${link}.`;
     }
     return REFUSALS[result.code] || 'Не получилось.';

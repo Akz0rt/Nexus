@@ -90,6 +90,7 @@ router.get('/', async (req, res, next) => {
                 .sort((a, b) => (a.parent?.rawPosition ?? -1) - (b.parent?.rawPosition ?? -1) || a.rawPosition - b.rawPosition)
                 .map(c => ({ id: c.id, name: c.name, category: c.parent?.name || null })),
             showcase: await GameService.describeShowcase(guild),
+            settings: await GameService.getSettings(guild.id),
             botCanMentionAll: Boolean(guild.members.me?.permissions?.has(PermissionFlagsBits.MentionEveryone)),
             // Role icons need server boost level 2
             roleIcons: Boolean(guild.features?.includes('ROLE_ICONS')),
@@ -102,6 +103,7 @@ router.get('/', async (req, res, next) => {
 
 router.post('/', run((req, actor) => GameService.create(req.guild, req.body || {}, actor, 'panel'), withGame));
 router.put('/order', run((req, actor) => GameService.reorder(req.guild, (req.body || {}).ids, actor, 'panel'), () => ({})));
+router.put('/settings', run((req, actor) => GameService.saveSettings(req.guild, req.body || {}, actor, 'panel'), (req, result) => ({ settings: result.settings })));
 router.put('/showcase', run(
     (req, actor) => GameService.publishShowcase(req.guild, (req.body || {}).channelId, actor, 'panel'),
     async req => ({ showcase: await GameService.describeShowcase(req.guild) })

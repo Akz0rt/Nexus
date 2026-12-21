@@ -7,7 +7,6 @@ const { buildCallMessage, buildLegacyCallMessage } = require('./card');
 
 const CONTAINER = 'game_calls';
 const CALL_TTL_SECONDS = 7 * 24 * 3600;
-const CALL_OPEN_MS = 2 * 60 * 60 * 1000;
 const MAX_RETRIES = 5;
 const CARD_FORMAT = 'v2';
 const COMMENT_MAX = 200;
@@ -21,7 +20,6 @@ const COSMOS_FIELDS = ['_rid', '_self', '_etag', '_attachments', '_ts'];
  */
 class GameCallService {
     constructor() {
-        this.CALL_OPEN_MS = CALL_OPEN_MS;
         this.client = null;
         this.container = null;
         this.initialized = false;
@@ -139,6 +137,7 @@ class GameCallService {
         if (![PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks].every(f => perms?.has(f))) {
             return { ok: false, code: 'bot_cannot_channel' };
         }
+        const { callOpenMinutes } = await GameService.getSettings(guild.id);
         const call = {
             id: crypto.randomUUID(),
             guildId: guild.id,
@@ -156,7 +155,7 @@ class GameCallService {
             responders: [],
             status: 'open',
             createdAt: new Date(now).toISOString(),
-            closesAt: new Date(now + CALL_OPEN_MS).toISOString()
+            closesAt: new Date(now + callOpenMinutes * 60_000).toISOString()
         };
         const message = await channel.send(this.buildCard(guild, call, { ping: true }));
         call.messageId = message.id;
@@ -179,14 +178,14 @@ class GameCallService {
         return { ok: true, call: result.doc, joined: result.outcome };
     }
 
-    async editCard(guild, call) {
+    /** A closed call's card is deleted: the chat keeps no stale cards. Already gone → fine */
+    async deleteCard(guild, call) {
         const channel = guild.channels.cache.get(call.channelId);
-        const message = await channel?.messages.fetch(call.messageId).catch(() => null);
-        if (message) await message.edit(this.buildCard(guild, call)).catch(() => {});
+        if (channel && call.messageId) await channel.messages.delete(call.messageId).catch(() => {});
     }
 
-    /** «Закрыть»: the caller, or someone who may manage messages in that channel. editCard: false when the caller re-renders the card itself */
-    async close(guild, callId, member, { editCard = true } = {}) {
+    /** «Закрыть»: the caller, or someone who may manage messages in that channel. The card is deleted */
+    async close(guild, callId, member) {
         const current = await this.readRaw(guild.id, callId);
         if (!current) return { ok: false, code: 'call_not_found' };
         const channel = guild.channels.cache.get(current.doc.channelId);
@@ -199,12 +198,14 @@ class GameCallService {
             return true;
         });
         if (!result) return { ok: false, code: 'call_not_found' };
-        if (result.changed && editCard) await this.editCard(guild, result.doc);
-        if (result.changed) GameService.scheduleShowcaseRefresh(guild);
+        if (result.changed) {
+            await this.deleteCard(guild, result.doc);
+            GameService.scheduleShowcaseRefresh(guild);
+        }
         return { ok: true, call: result.doc };
     }
 
-    /** Minute tick: close cards whose 2 hours are over (also those overdue after a restart) */
+    /** Minute tick: close calls whose time is over and delete their cards (also those overdue after a restart) */
     async closeDue(client, now = Date.now()) {
         const nowIso = new Date(now).toISOString();
         let closed = 0;
@@ -218,7 +219,7 @@ class GameCallService {
                 });
                 if (!result?.changed) continue;
                 closed += 1;
-                await this.editCard(guild, result.doc);
+                await this.deleteCard(guild, result.doc);
             }
             if (closed > closedBefore) GameService.scheduleShowcaseRefresh(guild);
         }

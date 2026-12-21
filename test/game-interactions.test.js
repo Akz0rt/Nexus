@@ -57,7 +57,10 @@ const channel = {
         messages.set(message.id, message);
         return message;
     },
-    messages: { fetch: async id => messages.get(id) || Promise.reject(new Error('Unknown Message')) }
+    messages: {
+        fetch: async id => messages.get(id) || Promise.reject(new Error('Unknown Message')),
+        delete: async id => { messages.delete(id); }
+    }
 };
 guild.channels.cache.set(TEXT, channel);
 guild.channels.cache.set(VOICE, { id: VOICE, name: 'Игровая-2', type: ChannelType.GuildVoice, members: new Collection() });
@@ -417,13 +420,18 @@ async function buttons(call) {
 
     i = interaction(vasya, { customId: `game:close:${call.id}` });
     await gamesModule.handleInteraction(i);
-    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
-    assert.deepStrictEqual(buttonsIn(i.log[1].payload), []);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate'], 'the card is deleted, nothing to redraw');
+    assert.ok(!messages.has(call.messageId), 'closed → card deleted');
 
+    // A click on a card being deleted at that moment
     i = interaction(petya, { customId: `game:join:${call.id}` });
     await gamesModule.handleInteraction(i);
-    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply', 'followUp'], 'closed card is refreshed');
     assert.strictEqual(i.last().content, 'Сбор уже закрыт.');
+
+    // Cooldown after the card is gone: no link to a deleted message
+    i = slash(vasya, { game: val.id });
+    await play.execute(i);
+    assert.match(i.last().content, /^Valorant звали <t:\d+:R>\. Снова можно <t:\d+:R>\.$/);
 }
 
 async function concurrentJoins() {

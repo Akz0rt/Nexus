@@ -7,6 +7,8 @@ const assert = require('assert');
 const { ChannelType, Collection, MessageFlags, PermissionFlagsBits } = require('discord.js');
 
 const GameService = require('../src/modules/games/GameService');
+const AuditLogService = require('../src/services/AuditLogService');
+AuditLogService.log = async entry => entry;
 const GameCallService = require('../src/modules/games/GameCallService');
 const { makeGuild, makeMember } = require('./fake-voice-guild');
 
@@ -31,6 +33,11 @@ GameCallService.initialize = async () => {};
 assert.strictEqual(typeof GameService.openCallsSource, 'function', 'open calls reach the showcase');
 const refreshes = [];
 GameService.scheduleShowcaseRefresh = g => refreshes.push(g.id);
+// Server settings (how long a call stays open) live in the game_roles container
+const settingsDocs = new Map();
+GameService.initialize = async () => {};
+GameService.get = async (guildId, id) => (settingsDocs.has(`${guildId}/${id}`) ? { ...settingsDocs.get(`${guildId}/${id}`) } : null);
+GameService.save = async doc => { settingsDocs.set(`${doc.guildId}/${doc.id}`, { ...doc }); return doc; };
 GameCallService.readRaw = async (guildId, id) => {
     const saved = calls.get(id);
     return saved && saved.doc.guildId === guildId ? { doc: structuredClone(saved.doc), etag: saved.etag } : null;
@@ -66,7 +73,13 @@ const channel = {
         messages.set(message.id, message);
         return message;
     },
-    messages: { fetch: async id => messages.get(id) || Promise.reject(Object.assign(new Error('Unknown Message'), { code: 10008 })) }
+    messages: {
+        fetch: async id => messages.get(id) || Promise.reject(Object.assign(new Error('Unknown Message'), { code: 10008 })),
+        delete: async id => {
+            if (!messages.has(id)) throw Object.assign(new Error('Unknown Message'), { code: 10008 });
+            messages.delete(id);
+        }
+    }
 };
 guild.channels.cache.set(TEXT, channel);
 guild.channels.cache.set(VOICE, { id: VOICE, name: 'Игровая-2', type: ChannelType.GuildVoice });
@@ -130,8 +143,7 @@ async function calling() {
     assert.strictEqual(btns[0].custom_id, `game:join:${r.call.id}`);
     assert.strictEqual(btns[1].url, `https://discord.com/channels/${guild.id}/${VOICE}`);
     assert.strictEqual(btns[2].custom_id, `game:close:${r.call.id}`);
-    assert.strictEqual(r.call.closesAt, new Date(T0 + GameCallService.CALL_OPEN_MS).toISOString());
-    assert.strictEqual(GameCallService.CALL_OPEN_MS, 2 * 60 * 60 * 1000);
+    assert.strictEqual(r.call.closesAt, new Date(T0 + 2 * 3600_000).toISOString(), 'open 2 hours by default');
 
     // Cooldown: 20 min from the call, closing early does not reset it, Manage Roles skips it
     assert.ok((await GameCallService.close(guild, r.call.id, vasya)).ok);
@@ -172,12 +184,7 @@ async function closing(call) {
     const res = await GameCallService.close(guild, call.id, mod);
     assert.ok(res.ok);
     assert.strictEqual(refreshes.length, before + 1, 'closing → showcase refresh');
-    const message = messages.get(call.messageId);
-    const last = message.edits.at(-1);
-    assert.deepStrictEqual(buttons(last), [], 'no buttons on a closed card');
-    assert.match(textOf(last), /-# Сбор закрыт/);
-    assert.doesNotMatch(textOf(last), /закроется/);
-    assert.deepStrictEqual(last.allowedMentions, { parse: [] });
+    assert.ok(!messages.has(call.messageId), 'a closed card is deleted at once');
     assert.strictEqual((await GameCallService.toggleJoin(guild.id, call.id, PETYA)).code, 'call_closed');
 }
 
@@ -190,7 +197,7 @@ async function afterRestart() {
     assert.strictEqual(await GameCallService.closeDue(client, T0 + 4 * 3600_000), 1);
     assert.strictEqual(refreshes.length, beforeTick + 1, 'auto-close → showcase refresh');
     assert.strictEqual(calls.get(r.call.id).doc.status, 'closed');
-    assert.deepStrictEqual(buttons(messages.get(r.call.messageId).edits.at(-1)), []);
+    assert.ok(!messages.has(r.call.messageId), 'deleted when its time is over');
     // The card message was deleted by hand: still closed, no throw
     const r2 = await GameCallService.start(guild, channel, manager, game, {}, T0 + 5 * 3600_000);
     messages.delete(r2.call.messageId);
@@ -211,9 +218,28 @@ async function legacyCards() {
     assert.ok(legacy.embeds?.length, 'old format: embed');
     assert.ok(!(legacy.flags & MessageFlags.IsComponentsV2));
     await GameCallService.closeDue(client, T0 + 13 * 3600_000);
-    const closed = messages.get(message.id).edits.at(-1);
-    assert.ok(closed.embeds?.length && !(closed.flags & MessageFlags.IsComponentsV2));
-    assert.deepStrictEqual(closed.components, []);
+    assert.ok(!messages.has(message.id), 'old cards are deleted too');
+}
+
+async function lifetime() {
+    // refusals() broke the role and the channel on purpose: put them back
+    guild.roles.cache.set(VAL, VAL_ROLE);
+    channel.permissionsFor = () => ({ has: () => true });
+    // How long a call stays open is a server setting: 30 min – 12 h, whole minutes
+    assert.deepStrictEqual(await GameService.getSettings(guild.id), { callOpenMinutes: 120 });
+    for (const bad of [29, 721, 45.5, 'x', null]) {
+        assert.strictEqual((await GameService.saveSettings(guild, { callOpenMinutes: bad }, manager, 'panel')).code, 'invalid_call_open', String(bad));
+    }
+    assert.strictEqual((await GameService.saveSettings(guild, { callOpenMinutes: 45 }, { id: STRANGER }, 'panel')).code, 'forbidden');
+    const saved = await GameService.saveSettings(guild, { callOpenMinutes: 45 }, manager, 'panel');
+    assert.deepStrictEqual(saved, { ok: true, settings: { callOpenMinutes: 45 } });
+    assert.deepStrictEqual(await GameService.getSettings('other-guild'), { callOpenMinutes: 120 }, 'per server');
+    const r = await GameCallService.start(guild, channel, manager, game, {}, T0 + 30 * 3600_000);
+    assert.strictEqual(r.call.closesAt, new Date(T0 + 30 * 3600_000 + 45 * 60_000).toISOString());
+    assert.match(textOf(sent.at(-1)), /закроется <t:\d+:R>/);
+    assert.strictEqual(await GameCallService.closeDue(client, T0 + 30 * 3600_000 + 46 * 60_000), 1);
+    assert.ok(!messages.has(r.call.messageId));
+    await GameService.saveSettings(guild, { callOpenMinutes: 120 }, manager, 'panel');
 }
 
 async function refusals() {
@@ -246,6 +272,7 @@ async function refusals() {
     await legacyCards();
     await refusals();
     assert.ok(GameService, 'loads with the catalog');
+    await lifetime();
     console.log('game-calls: ok');
 })().catch(error => {
     console.error(error);
