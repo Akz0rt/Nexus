@@ -1,0 +1,187 @@
+const { CosmosClient } = require('@azure/cosmos');
+const crypto = require('node:crypto');
+const { PermissionFlagsBits } = require('discord.js');
+const config = require('../../config');
+const AuditLogService = require('../../services/AuditLogService');
+const { roleProblem } = require('../../services/RoleService');
+const { isDangerous } = require('../rolemenus/RoleMenuService');
+
+const CONTAINER = 'game_roles';
+const DEFAULT_COOLDOWN = 20;
+const MAX_COOLDOWN = 24 * 60;
+const CUSTOM_EMOJI_RE = /^<a?:\w{2,32}:(\d{17,20})>$/;
+
+/** '' | unicode emoji | custom emoji of this server; null = invalid */
+function cleanEmoji(guild, value) {
+    const emoji = String(value ?? '').trim();
+    if (!emoji) return '';
+    const custom = emoji.match(CUSTOM_EMOJI_RE);
+    if (custom) return guild.emojis?.cache?.has(custom[1]) ? emoji : null;
+    if (emoji.includes('<') || emoji.includes(':') || [...emoji].length > 16 || /[\p{L}\p{N}]/u.test(emoji.replace(/[\u20e3\ufe0f#*]/g, ''))) return null;
+    return emoji;
+}
+
+/**
+ * Game roles: the server's game roles have no visible name (only an icon), so the bot keeps
+ * what each one is — game name, emoji, description, /play cooldown.
+ */
+class GameService {
+    constructor() {
+        this.client = null;
+        this.container = null;
+        this.initialized = false;
+    }
+
+    async initialize() {
+        if (this.initialized) return;
+        this.client = new CosmosClient({ endpoint: config.cosmosEndpoint, key: config.cosmosKey });
+        const database = this.client.database(config.cosmosDbName);
+        await database.containers.createIfNotExists({ id: CONTAINER, partitionKey: { paths: ['/guildId'] } });
+        this.container = database.container(CONTAINER);
+        this.initialized = true;
+    }
+
+    async get(guildId, id) {
+        await this.initialize();
+        try {
+            const { resource } = await this.container.item(String(id), guildId).read();
+            return resource || null;
+        } catch (error) {
+            if (error.code === 404) return null;
+            throw error;
+        }
+    }
+
+    /** Games of a server in showcase order */
+    async list(guildId) {
+        await this.initialize();
+        const { resources } = await this.container.items.query({
+            query: "SELECT * FROM c WHERE c.guildId = @guildId AND c.kind = 'game'",
+            parameters: [{ name: '@guildId', value: guildId }]
+        }, { partitionKey: guildId }).fetchAll();
+        return resources.sort((a, b) => a.order - b.order || String(a.createdAt).localeCompare(String(b.createdAt)));
+    }
+
+    async save(doc) {
+        await this.initialize();
+        doc.updatedAt = new Date().toISOString();
+        await this.container.items.upsert(doc);
+        return doc;
+    }
+
+    async remove(guildId, id) {
+        await this.initialize();
+        await this.container.item(String(id), guildId).delete().catch(error => { if (error.code !== 404) throw error; });
+    }
+
+    async fetchActor(guild, actor) {
+        const member = guild.members.cache.get(actor.id) || await guild.members.fetch(actor.id).catch(() => null);
+        return member?.permissions.has(PermissionFlagsBits.ManageRoles) ? member : null;
+    }
+
+    /** @returns {Promise<{ ok: true, fields } | { ok: false, field, code, roleName? }>} */
+    async validate(guild, actorMember, body, { exceptId = null } = {}) {
+        const fail = (field, code, extra = {}) => ({ ok: false, field, code, ...extra });
+        const name = String(body.name ?? '').trim();
+        if (!name || name.length > 50) return fail('name', 'invalid_name');
+        const description = String(body.description ?? '').trim();
+        if (description.length > 150) return fail('description', 'invalid_description');
+        const emoji = cleanEmoji(guild, body.emoji);
+        if (emoji === null) return fail('emoji', 'invalid_emoji');
+        const cooldownMinutes = body.cooldownMinutes === undefined || body.cooldownMinutes === null || body.cooldownMinutes === ''
+            ? DEFAULT_COOLDOWN
+            : Number(body.cooldownMinutes);
+        if (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 1 || cooldownMinutes > MAX_COOLDOWN) return fail('cooldownMinutes', 'invalid_cooldown');
+
+        const role = guild.roles.cache.get(String(body.roleId ?? ''));
+        const problem = roleProblem(guild, actorMember, role);
+        if (problem) return fail('roleId', problem, { roleName: role?.name || null });
+        if (isDangerous(role)) return fail('roleId', 'role_dangerous', { roleName: role.name });
+        const games = await this.list(guild.id);
+        if (games.some(game => game.roleId === role.id && game.id !== exceptId)) return fail('roleId', 'role_taken');
+        return { ok: true, fields: { roleId: role.id, name, emoji, description, cooldownMinutes } };
+    }
+
+    /** What stops this game from working: role_not_found, bot_cannot_role, role_dangerous, ping_blocked */
+    problemsOf(guild, game) {
+        const role = guild.roles.cache.get(game.roleId);
+        if (!role) return ['role_not_found'];
+        const problems = [];
+        if (!role.editable || role.managed) problems.push('bot_cannot_role');
+        if (isDangerous(role)) problems.push('role_dangerous');
+        if (!role.mentionable && !guild.members.me?.permissions?.has(PermissionFlagsBits.MentionEveryone)) problems.push('ping_blocked');
+        return problems;
+    }
+
+    async log(guildId, action, actor, source, details) {
+        await AuditLogService.log({ guildId, action, actorId: actor.id, actorTag: actor.tag, source, details });
+    }
+
+    async create(guild, body, actor, source) {
+        const actorMember = await this.fetchActor(guild, actor);
+        if (!actorMember) return { ok: false, code: 'forbidden' };
+        const check = await this.validate(guild, actorMember, body);
+        if (!check.ok) return check;
+        const games = await this.list(guild.id);
+        const game = {
+            id: crypto.randomUUID(), guildId: guild.id, kind: 'game', ...check.fields,
+            order: games.reduce((max, g) => Math.max(max, g.order ?? 0), -1) + 1,
+            createdBy: actor.id, createdAt: new Date().toISOString()
+        };
+        await this.save(game);
+        await this.log(guild.id, 'game.created', actor, source, { gameId: game.id, gameName: game.name, roleId: game.roleId });
+        await this.refreshShowcase(guild);
+        return { ok: true, game };
+    }
+
+    async update(guild, id, body, actor, source) {
+        const actorMember = await this.fetchActor(guild, actor);
+        if (!actorMember) return { ok: false, code: 'forbidden' };
+        const game = await this.get(guild.id, id);
+        if (!game || game.kind !== 'game') return { ok: false, code: 'game_not_found' };
+        const check = await this.validate(guild, actorMember, body, { exceptId: game.id });
+        if (!check.ok) return check;
+        Object.assign(game, check.fields);
+        await this.save(game);
+        await this.log(guild.id, 'game.updated', actor, source, { gameId: game.id, gameName: game.name, roleId: game.roleId });
+        await this.refreshShowcase(guild);
+        return { ok: true, game };
+    }
+
+    async delete(guild, id, actor, source) {
+        const actorMember = await this.fetchActor(guild, actor);
+        if (!actorMember) return { ok: false, code: 'forbidden' };
+        const game = await this.get(guild.id, id);
+        if (!game || game.kind !== 'game') return { ok: false, code: 'game_not_found' };
+        await this.remove(guild.id, game.id);
+        await this.log(guild.id, 'game.deleted', actor, source, { gameId: game.id, gameName: game.name, roleId: game.roleId });
+        await this.refreshShowcase(guild);
+        return { ok: true };
+    }
+
+    /** ids = every game id of the server, in the new order */
+    async reorder(guild, ids, actor, source) {
+        const actorMember = await this.fetchActor(guild, actor);
+        if (!actorMember) return { ok: false, code: 'forbidden' };
+        const games = await this.list(guild.id);
+        const wanted = Array.isArray(ids) ? ids.map(String) : [];
+        if (wanted.length !== games.length || new Set(wanted).size !== wanted.length || !games.every(g => wanted.includes(g.id))) {
+            return { ok: false, code: 'invalid_order' };
+        }
+        for (const game of games) {
+            const order = wanted.indexOf(game.id);
+            if (game.order !== order) await this.save({ ...game, order });
+        }
+        await this.log(guild.id, 'game.reordered', actor, source, { count: games.length });
+        await this.refreshShowcase(guild);
+        return { ok: true };
+    }
+
+    async refreshShowcase() {
+        return 'none';
+    }
+}
+
+module.exports = new GameService();
+module.exports.DEFAULT_COOLDOWN = DEFAULT_COOLDOWN;
+module.exports.cleanEmoji = cleanEmoji;
