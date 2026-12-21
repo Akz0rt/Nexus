@@ -5,6 +5,7 @@ const GameCallService = require('./GameCallService');
 const { buildPickerPage, chunkGames } = require('./card');
 
 const MISSING_PERMISSIONS = 50013;
+const INVALID_FORM_BODY = 50035;
 const ephemeral = content => ({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
 
 async function memberOf(interaction) {
@@ -36,7 +37,15 @@ async function openPicker(interaction) {
     const member = await memberOf(interaction);
     const games = await usableOf(interaction.guild);
     if (games.length === 0) return interaction.editReply({ content: 'Игр пока нет.', allowedMentions: { parse: [] } });
-    await interaction.editReply(buildPickerPage(games, member, 0).payload);
+    const { payload } = buildPickerPage(games, member, 0);
+    try {
+        await interaction.editReply(payload);
+    } catch (error) {
+        // Should Discord refuse the new format on a deferred reply: send it as a follow-up
+        if (error.code !== INVALID_FORM_BODY) throw error;
+        await interaction.followUp({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
+        await interaction.deleteReply().catch(() => {});
+    }
 }
 
 async function showPage(interaction, page) {
@@ -58,9 +67,14 @@ async function toggleGame(interaction, gameId, page) {
         notice = 'Этой игры больше нет.';
     } else {
         try {
+            // One role at a time: the member snapshot of a quick second click is stale, so
+            // rewriting the whole role list would undo the first click
             const has = member.roles.cache.has(game.roleId);
-            const result = await GameService.pick(guild, member, has ? [] : [game.id], [game.id]);
-            view = { guild, roles: { cache: new Set(result.held) } };
+            if (has) await member.roles.remove(game.roleId, 'Игровые роли');
+            else await member.roles.add(game.roleId, 'Игровые роли');
+            const held = new Set(member.roles.cache.keys());
+            if (has) held.delete(game.roleId); else held.add(game.roleId);
+            view = { guild, roles: { cache: held } };
         } catch (error) {
             if (error.code !== MISSING_PERMISSIONS) throw error;
             notice = 'Бот не может выдавать эту роль — напишите модераторам.';

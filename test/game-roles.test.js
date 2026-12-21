@@ -216,7 +216,7 @@ async function showcase() {
     assert.notStrictEqual(reposted.messageId, oldId);
     assert.strictEqual(reposted.format, 'v2');
 
-    // 15 games: galleries of 10 + 5, within Discord's 40 components
+    // 15 games: galleries of 9 + 6 (even grids — 10 would be one big tile + 9), within 40 components
     docs.clear();
     for (let i = 0; i < 15; i++) {
         const roleId = `52000000000000${String(i).padStart(4, '0')}`;
@@ -224,7 +224,7 @@ async function showcase() {
         await GameService.save({ id: `s${i}`, guildId: guild.id, kind: 'game', roleId, name: `Игра ${i}`, emoji: '', description: '', order: i, cooldownMinutes: 20, createdAt: '2026-12-21' });
     }
     const big = card.buildShowcaseMessage(GameService.usableGames(guild, await GameService.list(guild.id)), guild);
-    assert.deepStrictEqual(view(big).components.filter(c => c.type === 12).map(g => g.items.length), [10, 5]);
+    assert.deepStrictEqual(view(big).components.filter(c => c.type === 12).map(g => g.items.length), [9, 6]);
     assert.ok(card.countComponents(big) <= 40, `components: ${card.countComponents(big)}`);
 }
 

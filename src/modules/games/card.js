@@ -6,7 +6,7 @@ const {
 const BRAND = 0x2ec4ff;
 const OPTIONS_PER_SELECT = 25;
 const MAX_SELECTS = 5;
-const GALLERY_SIZE = 10;
+const GALLERY_SIZE = 9; // Discord lays 9 (and 6, 3) out as even grids; 10 becomes one big tile + 9
 const ICON_SIZE = 256;
 
 /** Every component of a payload, nested ones included (Discord allows 40 per message) */
@@ -47,7 +47,7 @@ function chunkGames(games) {
     return chunks;
 }
 
-/** The showcase: only the game role icons, in galleries of 10, and one button */
+/** The showcase: only the game role icons, in galleries of 9, and one button */
 function buildShowcaseMessage(games, guild) {
     const withIcon = games.map(game => ({ game, icon: iconOf(guild, game) })).filter(g => g.icon);
     const without = games.filter(game => !iconOf(guild, game));

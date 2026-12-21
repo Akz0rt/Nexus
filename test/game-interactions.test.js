@@ -67,6 +67,8 @@ function member(id, roleIds) {
     m.guild = guild;
     m.roles.cache = new Collection(roleIds.map(rid => [rid, guild.roles.cache.get(rid)]));
     m.roles.set = async ids => { m.roles.cache = new Collection(ids.map(rid => [rid, guild.roles.cache.get(rid) || { id: rid }])); };
+    m.roles.add = async rid => { m.writes = (m.writes || []).concat(`+${rid}`); m.roles.cache.set(rid, guild.roles.cache.get(rid) || { id: rid }); };
+    m.roles.remove = async rid => { m.writes = (m.writes || []).concat(`-${rid}`); m.roles.cache.delete(rid); };
     return m;
 }
 const vasya = member(VASYA, [VAL]);
@@ -153,7 +155,10 @@ async function picker() {
     ]);
     assert.ok(!buttonsIn(i.last()).some(b => String(b.custom_id).startsWith('game:page')), 'one page → no navigation');
 
-    // A toggle gives or takes that one role at once and re-renders the page
+    // A toggle gives or takes that one role at once and re-renders the page — one role
+    // at a time, never rewriting the whole list (a quick second click has a stale snapshot)
+    const setBefore = vasya.roles.set;
+    vasya.roles.set = async () => { throw new Error('a toggle must not rewrite the role list'); };
     i = interaction(vasya, { customId: `game:toggle:${cs.id}:0` });
     await gamesModule.handleInteraction(i);
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
@@ -163,6 +168,19 @@ async function picker() {
     await gamesModule.handleInteraction(i);
     assert.ok(!vasya.roles.cache.has(CS));
     assert.strictEqual(toggles(i.last())[1].label, 'Взять');
+    assert.deepStrictEqual(vasya.writes.slice(-2), [`+${CS}`, `-${CS}`]);
+    vasya.roles.set = setBefore;
+
+    // Clicks on two games faster than the member snapshot updates: both roles stay
+    const stale = { ...vasya, roles: { ...vasya.roles, cache: new Collection(vasya.roles.cache) } };
+    await gamesModule.handleInteraction(interaction(vasya, { customId: `game:toggle:${cs.id}:0` }));
+    stale.roles.add = vasya.roles.add;
+    stale.roles.remove = vasya.roles.remove;
+    i = interaction(stale, { customId: `game:toggle:${val.id}:0` }); // snapshot without CS, already holds VAL
+    await gamesModule.handleInteraction(i);
+    assert.ok(vasya.roles.cache.has(CS), 'the first click is not undone');
+    await gamesModule.handleInteraction(interaction(vasya, { customId: `game:toggle:${cs.id}:0` }));
+    await gamesModule.handleInteraction(interaction(vasya, { customId: `game:toggle:${val.id}:0` }));
 
     // A game deleted meanwhile
     i = interaction(vasya, { customId: 'game:toggle:nope:0' });
@@ -171,12 +189,21 @@ async function picker() {
     assert.strictEqual(i.last().content, 'Этой игры больше нет.');
 
     // The bot lost the right to give the role
-    const set = vasya.roles.set;
-    vasya.roles.set = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    const add = vasya.roles.add;
+    vasya.roles.add = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
     i = interaction(vasya, { customId: `game:toggle:${cs.id}:0` });
     await gamesModule.handleInteraction(i);
     assert.strictEqual(i.last().content, 'Бот не может выдавать эту роль — напишите модераторам.');
-    vasya.roles.set = set;
+    vasya.roles.add = add;
+
+    // Discord refuses the new format on the deferred reply → the picker comes as a follow-up
+    i = interaction(vasya, { customId: 'game:pick' });
+    i.editReply = async payload => { if (payload.flags & MessageFlags.IsComponentsV2) throw Object.assign(new Error('Invalid Form Body'), { code: 50035 }); };
+    i.deleteReply = async () => { i.log.push({ kind: 'deleteReply' }); };
+    await gamesModule.handleInteraction(i);
+    const follow = i.log.find(e => e.kind === 'followUp');
+    assert.ok(follow && follow.payload.flags & MessageFlags.IsComponentsV2 && follow.payload.flags & MessageFlags.Ephemeral, 'picker sent as an ephemeral follow-up');
+    assert.ok(i.log.some(e => e.kind === 'deleteReply'), 'the empty deferred reply is removed');
 
     // Page out of range (catalog shrank) → last page
     i = interaction(vasya, { customId: 'game:page:5:n' });
