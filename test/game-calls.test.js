@@ -173,6 +173,10 @@ async function refusals() {
     guild.members.me.permissions = { has: () => true };
     VAL_ROLE.mentionable = true;
     const before = sent.length;
+    // Threads have their own send rules: /play is for ordinary channels only
+    const thread = { ...channel, isThread: () => true };
+    assert.strictEqual((await GameCallService.start(guild, thread, vasya, game, {}, T0 + 9 * 3600_000)).code, 'thread_not_supported');
+    assert.strictEqual(sent.length, before);
     // A member may not make the bot post where they cannot write themselves
     channel.permissionsFor = target => ({ has: flag => target?.id === 'bot' || flag !== PermissionFlagsBits.SendMessages });
     assert.strictEqual((await GameCallService.start(guild, channel, vasya, game, {}, T0 + 9 * 3600_000)).code, 'member_cannot_channel');

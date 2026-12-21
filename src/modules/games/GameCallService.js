@@ -116,6 +116,8 @@ class GameCallService {
     async start(guild, channel, member, game, { comment = '', voiceChannelId = null } = {}, now = Date.now()) {
         const check = await this.check(guild, member, game, now);
         if (!check.ok) return check;
+        // Threads have their own send rules (archived, locked, private): ordinary channels only
+        if (channel.isThread?.()) return { ok: false, code: 'thread_not_supported' };
         // The bot posts the ping for the member: only where they could write themselves
         const own = channel.permissionsFor(member);
         if (![PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages].every(f => own?.has(f))) {
