@@ -7,6 +7,7 @@ import Dialog from './Dialog.jsx';
 const SAVE_ERRORS = {
     invalid_name: 'Введите название игры (до 50 символов).',
     invalid_description: 'Описание — до 150 символов.',
+    invalid_aliases: 'Другие названия — до 10 штук, каждое до 30 символов.',
     invalid_emoji: 'Эмодзи: обычный смайлик или эмодзи этого сервера в виде <:имя:id>.',
     invalid_cooldown: 'Пауза — от 1 до 1440 минут.',
     role_taken: 'Эта роль уже привязана к другой игре.',
@@ -40,6 +41,7 @@ function GameDialog({ guildId, game, roles, games, onClose, toast }) {
     const [name, setName] = useState(game?.name || '');
     const [emoji, setEmoji] = useState(game?.emoji || '');
     const [description, setDescription] = useState(game?.description || '');
+    const [aliases, setAliases] = useState((game?.aliases || []).join(', '));
     const [cooldown, setCooldown] = useState(String(game?.cooldownMinutes ?? 20));
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(null);
@@ -47,7 +49,7 @@ function GameDialog({ guildId, game, roles, games, onClose, toast }) {
 
     const submit = async () => {
         setBusy(true);
-        const body = { roleId, name, emoji, description, cooldownMinutes: Number(cooldown) };
+        const body = { roleId, name, emoji, description, aliases, cooldownMinutes: Number(cooldown) };
         const result = game
             ? await apiPut(`/guilds/${guildId}/roles/games/${game.id}`, body)
             : await apiPost(`/guilds/${guildId}/roles/games`, body);
@@ -76,6 +78,11 @@ function GameDialog({ guildId, game, roles, games, onClose, toast }) {
             <label className="field">
                 Описание (необязательно)
                 <input value={description} maxLength={150} placeholder="Ранкед и анрейтед, 5×5" onChange={e => setDescription(e.target.value)} />
+            </label>
+            <label className="field">
+                Другие названия (необязательно)
+                <input value={aliases} maxLength={340} placeholder="кс, контра, cs2" onChange={e => setAliases(e.target.value)} />
+                <span className="muted small">Через запятую. По ним игру найдут в /play и в выборе игр.</span>
             </label>
             <label className="field">
                 Пауза между пингами, минут

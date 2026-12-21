@@ -83,6 +83,7 @@ async function catalog() {
         assert.ok(made.ok, `real emoji: ${good}`);
         await GameService.remove(guild.id, made.game.id);
     }
+    assert.strictEqual(await code({ ...base, aliases: 'x'.repeat(31) }), 'invalid_aliases');
     assert.strictEqual(await code({ ...base, cooldownMinutes: 0 }), 'invalid_cooldown');
     assert.strictEqual(await code({ ...base, cooldownMinutes: 1441 }), 'invalid_cooldown');
     assert.strictEqual(await code({ ...base, roleId: HELPER }), 'role_dangerous');
@@ -92,12 +93,14 @@ async function catalog() {
 
     const { game } = await GameService.create(guild, base, mod, 'panel');
     assert.strictEqual(game.cooldownMinutes, 20, 'default cooldown');
+    assert.deepStrictEqual(game.aliases, [], 'no other names by default');
     assert.strictEqual(game.kind, 'game');
     assert.strictEqual(game.guildId, guild.id);
     assert.strictEqual(await code({ ...base, name: 'Другое' }), 'role_taken');
     const updated = await GameService.update(guild, game.id, { ...base, name: 'Valorant 5×5', emoji: `<:val:${EMOJI}>` }, mod, 'panel');
     assert.ok(updated.ok, 'own role is not "taken"; own-server emoji is fine');
     assert.strictEqual(updated.game.name, 'Valorant 5×5');
+    assert.deepStrictEqual((await GameService.update(guild, game.id, { ...base, name: 'Valorant 5×5', aliases: 'валик, вал' }, mod, 'panel')).game.aliases, ['валик', 'вал']);
     assert.strictEqual((await GameService.update(guild, 'nope', base, mod, 'panel')).code, 'game_not_found');
 
     const second = (await GameService.create(guild, { roleId: CS, name: 'Counter-Strike 2', cooldownMinutes: 30 }, mod, 'panel')).game;

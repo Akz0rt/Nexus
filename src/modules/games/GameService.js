@@ -1,4 +1,5 @@
 const { CosmosClient } = require('@azure/cosmos');
+const { cleanAliases } = require('./search');
 const crypto = require('node:crypto');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
@@ -91,6 +92,8 @@ class GameService {
         if (!name || name.length > 50) return fail('name', 'invalid_name');
         const description = String(body.description ?? '').trim();
         if (description.length > 150) return fail('description', 'invalid_description');
+        const aliases = cleanAliases(body.aliases);
+        if (aliases === null) return fail('aliases', 'invalid_aliases');
         const emoji = cleanEmoji(guild, body.emoji);
         if (emoji === null) return fail('emoji', 'invalid_emoji');
         const cooldownMinutes = body.cooldownMinutes === undefined || body.cooldownMinutes === null || body.cooldownMinutes === ''
@@ -104,7 +107,7 @@ class GameService {
         if (isDangerous(role)) return fail('roleId', 'role_dangerous', { roleName: role.name });
         const games = await this.list(guild.id);
         if (games.some(game => game.roleId === role.id && game.id !== exceptId)) return fail('roleId', 'role_taken');
-        return { ok: true, fields: { roleId: role.id, name, emoji, description, cooldownMinutes } };
+        return { ok: true, fields: { roleId: role.id, name, emoji, description, aliases, cooldownMinutes } };
     }
 
     /** What stops this game from working: role_not_found, bot_cannot_role, role_dangerous, ping_blocked */

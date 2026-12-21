@@ -87,7 +87,9 @@ function interaction(user, extra = {}) {
         channelId: TEXT,
         user: { id: user.id },
         member: user,
-        isButton: () => !extra.values,
+        isButton: () => !extra.values && !extra.fields,
+        isModalSubmit: () => Boolean(extra.fields),
+        showModal: record('showModal'),
         isStringSelectMenu: () => Boolean(extra.values),
         reply: record('reply'),
         deferReply: record('deferReply'),
@@ -211,6 +213,29 @@ async function picker() {
     assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
     assert.strictEqual(sections(i.last()).length, 2);
 
+    // 🔍 Найти → a form (answered by the form itself, no defer) → results in place
+    i = interaction(vasya, { customId: 'game:search' });
+    await gamesModule.handleInteraction(i);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['showModal']);
+    const form = plain(i.last());
+    assert.strictEqual(form.custom_id, 'game:find');
+    const input = walk(form).find(c => c.type === 4);
+    assert.deepStrictEqual([input.custom_id, input.max_length], ['q', 40]);
+    i = interaction(vasya, { customId: 'game:find', fields: { getTextInputValue: id => (id === 'q' ? 'cs' : '') } });
+    await gamesModule.handleInteraction(i);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['deferUpdate', 'editReply']);
+    assert.deepStrictEqual(sections(i.last()).map(sec => sec.components[0].content), ['**Counter-Strike 2**']);
+    // A toggle from the results keeps the results
+    i = interaction(vasya, { customId: `game:toggle:${cs.id}:0:cs` });
+    await gamesModule.handleInteraction(i);
+    assert.ok(vasya.roles.cache.has(CS));
+    assert.deepStrictEqual(sections(i.last()).length, 1);
+    await gamesModule.handleInteraction(interaction(vasya, { customId: `game:toggle:${cs.id}:0:cs` }));
+    // Сбросить → the whole list
+    i = interaction(vasya, { customId: 'game:page:0:r' });
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(sections(i.last()).length, 2);
+
     i = select(vasya, [cs.id], [val.id, cs.id]);
     await gamesModule.handleInteraction(i);
     assert.strictEqual(i.last().content, 'Добавлены: Counter-Strike 2. Сняты: Valorant.');
@@ -260,6 +285,21 @@ async function pages() {
     assert.deepStrictEqual([last.page, toggles(last.payload).length], [2, 3]);
     assert.deepStrictEqual(buttonsIn(last.payload).filter(b => String(b.custom_id).startsWith('game:page')).map(b => Boolean(b.disabled)), [false, true, true]);
     for (const p of [0, 1, 2]) assert.ok(card.countComponents(card.buildPickerPage(many, vasya, p).payload) <= 40);
+
+    // Search: the button opens a form; the answer narrows the cards, the query rides on every button
+    for (const p of [0, 1, 2]) assert.ok(buttonsIn(card.buildPickerPage(many, vasya, p).payload).some(b => b.custom_id === 'game:search' && b.label === '🔍 Найти'));
+    const found = card.buildPickerPage(many, vasya, 0, { query: 'игра 1' });
+    assert.deepStrictEqual(toggles(found.payload).map(b => b.custom_id), ['p1', 'p10', 'p11', 'p12', 'p13', 'p14'].map(id => `game:toggle:${id}:0:игра 1`));
+    assert.match(flat(found.payload).find(c => c.type === 10).content, /Поиск: «игра 1» · найдено 6/);
+    assert.deepStrictEqual(buttonsIn(found.payload).filter(b => !String(b.custom_id).startsWith('game:toggle')).map(b => [b.custom_id, b.label]),
+        [['game:search', '🔍 Найти'], ['game:page:0:r', 'Сбросить']], 'one page of results: no arrows, a reset');
+    const odd = card.buildPickerPage(many, vasya, 0, { query: '**a:b**' });
+    assert.match(flat(odd.payload).find(c => c.type === 10).content, /Поиск: «a b»/, 'no markdown, no colons in the query');
+    const none = card.buildPickerPage(many, vasya, 3, { query: 'zzz' });
+    assert.deepStrictEqual([toggles(none.payload).length, none.page, none.pages], [0, 0, 1]);
+    assert.match(flat(none.payload).filter(c => c.type === 10).map(c => c.content).join('\n'), /Ничего не нашлось/);
+    const longQuery = card.buildPickerPage(many, vasya, 0, { query: 'и'.repeat(80) });
+    assert.ok(buttonsIn(longQuery.payload).every(b => !b.custom_id || b.custom_id.length <= 100));
     for (const g of many) guild.roles.cache.delete(g.roleId);
 }
 
@@ -270,6 +310,17 @@ async function autocomplete() {
     const all = slash(vasya, { focused: '' });
     await play.autocomplete(all);
     assert.deepStrictEqual(all.last().map(o => o.name), ['🎯 Valorant', 'Counter-Strike 2']);
+    const short = slash(vasya, { focused: 'CS2' });
+    await play.autocomplete(short);
+    assert.deepStrictEqual(short.last().map(o => o.value), [cs.id], 'first letters and the number');
+    // A typed name the member did not pick from the suggestions
+    const games = [val, cs, { ...cs, id: 'g-cs1', name: 'Counter-Strike 1.6' }];
+    assert.strictEqual(play.findGame(games, val.id), val);
+    assert.strictEqual(play.findGame(games, 'valorant'), val);
+    assert.strictEqual(play.findGame(games, 'вал'), null, 'no alias, no match');
+    assert.strictEqual(play.findGame([{ ...val, aliases: ['валик'] }], 'валик').id, val.id, 'one match is taken');
+    assert.strictEqual(play.findGame(games, 'counter-strike 2').id, cs.id, 'the exact name wins over a near one');
+    assert.strictEqual(play.findGame(games, 'counter'), null, 'two matches → ask to pick');
 }
 
 async function calling() {

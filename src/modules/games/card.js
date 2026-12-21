@@ -1,7 +1,8 @@
 const {
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, MediaGalleryBuilder, MessageFlags,
-    SeparatorBuilder, TextDisplayBuilder
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, MessageFlags, ModalBuilder,
+    TextDisplayBuilder, TextInputBuilder, TextInputStyle
 } = require('discord.js');
+const { matchGames } = require('./search');
 
 const BRAND = 0x2ec4ff;
 const OPTIONS_PER_SELECT = 25;
@@ -70,17 +71,34 @@ function buildShowcaseMessage(games, guild) {
 
 const PICKER_PAGE_SIZE = 6; // a game is ~5 components, Discord allows 40 per message
 
+const MAX_QUERY = 40; // the query rides on button ids (100 chars max)
+
+/** A query safe to show and to carry in a button id: no markdown, no colons */
+function cleanQuery(value) {
+    return String(value ?? '').replace(/[:*_`~|\\>#<@\[\]()]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY).trim();
+}
+
 /**
  * The picker (ephemeral): a card per game — name, description, role icon — with a
- * «Взять» / «✓ Есть» toggle; 6 games a page. page is clamped to the existing pages.
+ * «Взять» / «✓ Есть» toggle; 6 games a page; «🔍 Найти» narrows the list (query).
+ * page is clamped to the existing pages.
  */
-function buildPickerPage(games, member, page = 0) {
-    const pages = Math.max(1, Math.ceil(games.length / PICKER_PAGE_SIZE));
+function buildPickerPage(games, member, page = 0, { query = '' } = {}) {
+    const q = cleanQuery(query);
+    const shown = q ? matchGames(games, q) : games;
+    const tail = q ? `:${q}` : '';
+    const pages = Math.max(1, Math.ceil(shown.length / PICKER_PAGE_SIZE));
     const current = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const hint = q
+        ? `-# Поиск: «${q}» · найдено ${shown.length}`
+        : '-# «Взять» — роль выдаётся сразу, «✓ Есть» — снять';
     const container = new ContainerBuilder()
         .setAccentColor(BRAND)
-        .addTextDisplayComponents(t => t.setContent('### Выбор игр\n-# «Взять» — роль выдаётся сразу, «✓ Есть» — снять'));
-    for (const game of games.slice(current * PICKER_PAGE_SIZE, (current + 1) * PICKER_PAGE_SIZE)) {
+        .addTextDisplayComponents(t => t.setContent(`### Выбор игр\n${hint}`));
+    if (shown.length === 0) {
+        container.addTextDisplayComponents(t => t.setContent('Ничего не нашлось. Попробуйте часть названия или первые буквы — например, «cs».'));
+    }
+    for (const game of shown.slice(current * PICKER_PAGE_SIZE, (current + 1) * PICKER_PAGE_SIZE)) {
         const text = `**${game.name}**${game.description ? `\n${game.description}` : ''}`;
         const icon = iconOf(member.guild, game);
         if (icon) {
@@ -92,19 +110,36 @@ function buildPickerPage(games, member, page = 0) {
         }
         const held = member.roles.cache.has(game.roleId);
         container.addActionRowComponents(row => row.setComponents(new ButtonBuilder()
-            .setCustomId(`game:toggle:${game.id}:${current}`)
+            .setCustomId(`game:toggle:${game.id}:${current}${tail}`)
             .setLabel(held ? '✓ Есть' : 'Взять')
             .setStyle(held ? ButtonStyle.Success : ButtonStyle.Secondary)));
     }
-    const components = [container];
+    const buttons = [];
     if (pages > 1) {
-        components.push(new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId(`game:page:${Math.max(0, current - 1)}:b`).setLabel('← Назад').setStyle(ButtonStyle.Secondary).setDisabled(current === 0),
+        buttons.push(
+            new ButtonBuilder().setCustomId(`game:page:${Math.max(0, current - 1)}:b${tail}`).setLabel('← Назад').setStyle(ButtonStyle.Secondary).setDisabled(current === 0),
             new ButtonBuilder().setCustomId('game:page:info').setLabel(`${current + 1} / ${pages}`).setStyle(ButtonStyle.Secondary).setDisabled(true),
-            new ButtonBuilder().setCustomId(`game:page:${Math.min(pages - 1, current + 1)}:n`).setLabel('Далее →').setStyle(ButtonStyle.Secondary).setDisabled(current === pages - 1)
-        ));
+            new ButtonBuilder().setCustomId(`game:page:${Math.min(pages - 1, current + 1)}:n${tail}`).setLabel('Далее →').setStyle(ButtonStyle.Secondary).setDisabled(current === pages - 1)
+        );
     }
+    buttons.push(new ButtonBuilder().setCustomId('game:search').setLabel('🔍 Найти').setStyle(ButtonStyle.Primary));
+    if (q) buttons.push(new ButtonBuilder().setCustomId('game:page:0:r').setLabel('Сбросить').setStyle(ButtonStyle.Secondary));
+    const components = [container, new ActionRowBuilder().addComponents(...buttons)];
     return { payload: { components, flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } }, page: current, pages };
+}
+
+/** The «🔍 Найти» form */
+function buildSearchModal() {
+    return new ModalBuilder()
+        .setCustomId('game:find')
+        .setTitle('Найти игру')
+        .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+            .setCustomId('q')
+            .setLabel('Название, часть или первые буквы')
+            .setPlaceholder('Например: valorant, кс, cs2')
+            .setStyle(TextInputStyle.Short)
+            .setMaxLength(MAX_QUERY)
+            .setRequired(true)));
 }
 
 const SHOWN_RESPONDERS = 30;
@@ -218,4 +253,4 @@ function buildCallMessage(call, guild, { ping = false } = {}) {
     };
 }
 
-module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, buildLegacyCallMessage, stamp };
+module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, buildSearchModal, cleanQuery, countComponents, gamesCount, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, buildLegacyCallMessage, stamp };

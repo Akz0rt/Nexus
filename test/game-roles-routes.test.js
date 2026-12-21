@@ -85,7 +85,7 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
         const bad = await call('POST', '/games', { roleId: VAL, name: '' });
         assert.deepStrictEqual([bad.status, bad.body.error, bad.body.field], [400, 'invalid_name', 'name']);
 
-        const val = await call('POST', '/games', { roleId: VAL, name: 'Valorant', emoji: '🎯' });
+        const val = await call('POST', '/games', { roleId: VAL, name: 'Valorant', emoji: '🎯', aliases: ['валик'] });
         assert.strictEqual(val.status, 200, JSON.stringify(val.body));
         assert.strictEqual(val.body.game.name, 'Valorant');
         const cs = await call('POST', '/games', { roleId: CS, name: 'Counter-Strike 2', cooldownMinutes: 30 });
@@ -95,6 +95,7 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
         assert.deepStrictEqual(list.body.items.map(g => [g.name, g.problems]), [['Valorant', []], ['Counter-Strike 2', ['ping_blocked']]]);
         assert.deepStrictEqual(list.body.items[0].role, { id: VAL, iconURL: `https://cdn/${VAL}.png`, color: '#ff4655', position: 1, memberCount: 0, mentionable: true });
         assert.strictEqual(list.body.roles.find(r => r.id === VAL).takenBy, val.body.game.id);
+        assert.deepStrictEqual(list.body.items.map(g => g.aliases), [['валик'], []]);
 
         const order = await call('PUT', '/games/order', { ids: [cs.body.game.id, val.body.game.id] });
         assert.strictEqual(order.status, 200);

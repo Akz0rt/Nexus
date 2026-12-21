@@ -31,6 +31,7 @@ function describeGame(guild, game) {
         name: game.name,
         emoji: game.emoji || '',
         description: game.description || '',
+        aliases: game.aliases || [],
         cooldownMinutes: game.cooldownMinutes,
         order: game.order,
         role: role

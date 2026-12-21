@@ -2,6 +2,7 @@ const { ChannelType, InteractionContextType, MessageFlags, SlashCommandBuilder }
 const GameService = require('../modules/games/GameService');
 const GameCallService = require('../modules/games/GameCallService');
 const { gameLabel, stamp } = require('../modules/games/card');
+const { matchGames, normalize } = require('../modules/games/search');
 
 const REFUSALS = {
     role_gone: 'Роли этой игры больше нет — напишите модераторам.',
@@ -15,12 +16,19 @@ async function usableGames(guild) {
     return GameService.usableGames(guild, await GameService.list(guild.id));
 }
 
-/** The option value is a game id from the suggestions; a typed name works too */
+/**
+ * The option value is a game id from the suggestions; a typed text works too: the exact
+ * name or other name, else the only game the search finds
+ */
 function findGame(games, value) {
-    const needle = String(value || '').trim();
-    return games.find(game => game.id === needle)
-        || games.find(game => game.name.toLowerCase() === needle.toLowerCase())
-        || null;
+    const needle = normalize(value);
+    const byId = games.find(game => game.id === String(value || '').trim());
+    if (byId) return byId;
+    if (!needle) return null;
+    const exact = games.filter(game => [game.name, ...(game.aliases || [])].some(name => normalize(name) === needle));
+    if (exact.length === 1) return exact[0];
+    const found = matchGames(games, value);
+    return found.length === 1 ? found[0] : null;
 }
 
 async function showcaseUrl(guild) {
@@ -42,6 +50,8 @@ async function refusal(guild, game, result) {
 }
 
 module.exports = {
+    findGame,
+
     data: new SlashCommandBuilder()
         .setName('play')
         .setDescription('Позвать играть: пинг роли игры с карточкой')
@@ -52,10 +62,8 @@ module.exports = {
             .addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice)),
 
     async autocomplete(interaction) {
-        const needle = String(interaction.options.getFocused() || '').trim().toLowerCase();
         const games = await usableGames(interaction.guild);
-        await interaction.respond(games
-            .filter(game => !needle || game.name.toLowerCase().includes(needle))
+        await interaction.respond(matchGames(games, interaction.options.getFocused())
             .slice(0, 25)
             .map(game => ({ name: gameLabel(game).slice(0, 100), value: game.id })));
     },

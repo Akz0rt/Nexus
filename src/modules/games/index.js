@@ -2,7 +2,7 @@ const cron = require('node-cron');
 const { MessageFlags } = require('discord.js');
 const GameService = require('./GameService');
 const GameCallService = require('./GameCallService');
-const { buildPickerPage, chunkGames } = require('./card');
+const { buildPickerPage, buildSearchModal, chunkGames } = require('./card');
 
 const MISSING_PERMISSIONS = 50013;
 const INVALID_FORM_BODY = 50035;
@@ -48,14 +48,14 @@ async function openPicker(interaction) {
     }
 }
 
-async function showPage(interaction, page) {
+async function showPage(interaction, page, query) {
     await interaction.deferUpdate();
     const member = await memberOf(interaction);
-    await interaction.editReply(buildPickerPage(await usableOf(interaction.guild), member, page).payload);
+    await interaction.editReply(buildPickerPage(await usableOf(interaction.guild), member, page, { query }).payload);
 }
 
 /** «Взять» / «✓ Есть» on a picker card: that one game's role, then the page again */
-async function toggleGame(interaction, gameId, page) {
+async function toggleGame(interaction, gameId, page, query) {
     await interaction.deferUpdate();
     const guild = interaction.guild;
     const member = await memberOf(interaction);
@@ -80,7 +80,7 @@ async function toggleGame(interaction, gameId, page) {
             notice = 'Бот не может выдавать эту роль — напишите модераторам.';
         }
     }
-    await interaction.editReply(buildPickerPage(games, view, page).payload);
+    await interaction.editReply(buildPickerPage(games, view, page, { query }).payload);
     if (notice) await interaction.followUp(ephemeral(notice));
 }
 
@@ -135,17 +135,18 @@ async function close(interaction, callId) {
     });
 }
 
-// game:pick | game:page:<n> | game:toggle:<gameId>:<page> | game:select:<n> (pickers opened before look v2) | game:join:<callId> | game:close:<callId>
+// game:pick | game:page:<n>:<b|n|r>[:<query>] | game:toggle:<gameId>:<page>[:<query>] | game:search → form game:find | game:select:<n> (pickers opened before look v2) | game:join:<callId> | game:close:<callId>
 async function handleInteraction(interaction) {
     if (!interaction.guild) return;
     const [, action, arg] = String(interaction.customId).split(':');
     if (action === 'pick' && interaction.isButton()) return openPicker(interaction);
     if (action === 'select' && interaction.isStringSelectMenu()) return submitPick(interaction, Number(arg) || 0);
-    if (action === 'page' && interaction.isButton()) return showPage(interaction, Number(arg) || 0);
-    if (action === 'toggle' && arg && interaction.isButton()) {
-        const [, , gameId, page] = String(interaction.customId).split(':');
-        return toggleGame(interaction, gameId, Number(page) || 0);
-    }
+    const parts = String(interaction.customId).split(':');
+    if (action === 'page' && interaction.isButton()) return showPage(interaction, Number(arg) || 0, parts.slice(4).join(':'));
+    if (action === 'toggle' && arg && interaction.isButton()) return toggleGame(interaction, arg, Number(parts[3]) || 0, parts.slice(4).join(':'));
+    // The form answers the click itself: no defer before it
+    if (action === 'search' && interaction.isButton()) return interaction.showModal(buildSearchModal());
+    if (action === 'find' && interaction.isModalSubmit?.()) return showPage(interaction, 0, interaction.fields.getTextInputValue('q'));
     if (action === 'join' && arg && interaction.isButton()) return join(interaction, arg);
     if (action === 'close' && arg && interaction.isButton()) return close(interaction, arg);
 }
