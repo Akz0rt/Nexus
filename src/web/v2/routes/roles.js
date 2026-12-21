@@ -82,6 +82,9 @@ router.use((req, res, next) => {
     next();
 });
 
+// «Игры»: game roles catalog and showcase
+router.use('/games', require('./games'));
+
 // GET /roles — every role, highest first, plus the running or last mass change
 router.get('/', async (req, res, next) => {
     try {
