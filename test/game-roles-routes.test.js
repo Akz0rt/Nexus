@@ -13,6 +13,7 @@ const PanelSessionService = require('../src/services/PanelSessionService');
 const AuditLogService = require('../src/services/AuditLogService');
 const RoleJobService = require('../src/modules/roles/RoleJobService');
 const GameService = require('../src/modules/games/GameService');
+const SuggestionService = require('../src/modules/games/SuggestionService');
 const { createApp } = require('../src/server');
 const { makeGuild, makeMember } = require('./fake-voice-guild');
 
@@ -29,6 +30,7 @@ GameService.save = async doc => { docs.set(`${doc.guildId}/${doc.id}`, { ...doc 
 GameService.remove = async (guildId, id) => docs.delete(`${guildId}/${id}`);
 GameService.list = async guildId => [...docs.values()].filter(d => d.guildId === guildId && d.kind === 'game').sort((a, b) => a.order - b.order);
 AuditLogService.log = async entry => entry;
+SuggestionService.listAll = async guildId => [...docs.values()].filter(d => d.guildId === guildId && d.kind === 'suggestion');
 RoleJobService.ensureMembers = async () => {};
 
 const guild = makeGuild();
@@ -120,6 +122,37 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
 
         assert.strictEqual((await call('DELETE', `/games/${cs.body.game.id}`)).status, 200);
         assert.strictEqual((await call('DELETE', `/games/${cs.body.game.id}`)).status, 404);
+
+        // Suggestions: listed oldest first with votes; approve creates the role + game, reject records a reason
+        guild.features = ['ROLE_ICONS'];
+        guild.members.me.roles = { highest: { position: 30 } };
+        let made = 0;
+        guild.roles.create = async options => {
+            const id = `55000000000000000${++made}`;
+            const r = { id, name: options.name, position: options.position, managed: false, editable: true, mentionable: true, color: 0, hexColor: '#000000', permissions: { has: () => false }, iconURL: () => null, members: new Collection(), iconBytes: options.icon?.length };
+            guild.roles.cache.set(id, r);
+            return r;
+        };
+        docs.set(`${guild.id}/s1`, { id: 's1', guildId: guild.id, kind: 'suggestion', key: 'deadlock', name: 'Deadlock', comment: 'От Valve', authorId: KICKER, voters: [KICKER, ROLES], status: 'pending', createdAt: '2026-12-21T10:00:00.000Z' });
+        docs.set(`${guild.id}/s2`, { id: 's2', guildId: guild.id, kind: 'suggestion', key: 'rust', name: 'Rust', comment: '', authorId: KICKER, voters: [KICKER], status: 'pending', createdAt: '2026-12-21T11:00:00.000Z' });
+        docs.set(`${guild.id}/s0`, { id: 's0', guildId: guild.id, kind: 'suggestion', key: 'old', name: 'Old', voters: [KICKER], status: 'rejected', createdAt: '2026-12-01T10:00:00.000Z' });
+        list = await call('GET', '/games');
+        assert.strictEqual(list.body.roleIcons, true);
+        assert.deepStrictEqual(list.body.suggestions.map(x => [x.id, x.name, x.comment, x.votes, x.author.id]), [['s1', 'Deadlock', 'От Valve', 2, KICKER], ['s2', 'Rust', '', 1, KICKER]]);
+        assert.ok(list.body.suggestions[0].author.name, 'author shown by name');
+
+        // An icon of up to 256 KB fits through the API (base64 grows it by a third)
+        const icon = `data:image/png;base64,${Buffer.alloc(250 * 1024, 1).toString('base64')}`;
+        const approved = await call('POST', '/games/suggestions/s1/approve', { name: 'Deadlock', icon });
+        assert.strictEqual(approved.status, 200, JSON.stringify(approved.body));
+        assert.strictEqual(approved.body.game.name, 'Deadlock');
+        assert.strictEqual(guild.roles.cache.get(approved.body.game.role.id).iconBytes, 250 * 1024);
+        assert.strictEqual((await call('POST', '/games/suggestions/s1/approve', { name: 'Deadlock' })).status, 409, 'already decided');
+        assert.strictEqual((await call('POST', '/games/suggestions/nope/approve', { name: 'x' })).status, 404);
+        assert.strictEqual((await call('POST', '/games/suggestions/s2/approve', { name: 'Rust', icon: 'data:text/plain;base64,aGk=' })).body.error, 'invalid_icon');
+        const rejected = await call('POST', '/games/suggestions/s2/reject', { reason: 'Не сейчас' });
+        assert.strictEqual(rejected.status, 200);
+        assert.deepStrictEqual((await call('GET', '/games')).body.suggestions, []);
 
         // The role routes below still work
         assert.strictEqual((await call('GET', `/${VAL}/members`)).status, 200);

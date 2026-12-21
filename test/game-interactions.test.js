@@ -300,9 +300,52 @@ async function pages() {
     const none = card.buildPickerPage(many, vasya, 3, { query: 'zzz' });
     assert.deepStrictEqual([toggles(none.payload).length, none.page, none.pages], [0, 0, 1]);
     assert.match(flat(none.payload).filter(c => c.type === 10).map(c => c.content).join('\n'), /Ничего не нашлось/);
+    assert.ok(buttonsIn(none.payload).some(b => b.custom_id === 'game:suggest' && b.label === 'Предложить игру'), 'nothing found → suggest it');
+    assert.ok(!buttonsIn(found.payload).some(b => b.custom_id === 'game:suggest'));
     const longQuery = card.buildPickerPage(many, vasya, 0, { query: 'и'.repeat(80) });
     assert.ok(buttonsIn(longQuery.payload).every(b => !b.custom_id || b.custom_id.length <= 100));
     for (const g of many) guild.roles.cache.delete(g.roleId);
+}
+
+async function suggesting() {
+    const SuggestionService = require('../src/modules/games/SuggestionService');
+    SuggestionService.listAll = async guildId => [...docs.values()].filter(d => d.guildId === guildId && d.kind === 'suggestion');
+
+    let i = interaction(vasya, { customId: 'game:suggest' });
+    await gamesModule.handleInteraction(i);
+    assert.deepStrictEqual(i.log.map(e => e.kind), ['showModal']);
+    const form = plain(i.last());
+    assert.strictEqual(form.custom_id, 'game:suggested');
+    assert.deepStrictEqual(walk(form).filter(c => c.type === 4).map(c => [c.custom_id, c.max_length, Boolean(c.required)]), [['name', 50, true], ['comment', 150, false]]);
+
+    const submit = (who, name, comment = '') => interaction(who, { customId: 'game:suggested', fields: { getTextInputValue: id => (id === 'name' ? name : comment) } });
+    i = submit(vasya, 'Deadlock', 'От Valve');
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.log[0].kind, 'deferReply');
+    assert.ok(i.log[0].payload.flags & MessageFlags.Ephemeral);
+    assert.strictEqual(i.last().content, 'Спасибо! Модераторы посмотрят предложение «Deadlock». Когда решат, бот напишет вам в личные сообщения.');
+    i = submit(petya, 'deadlock');
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.last().content, 'Эту игру уже предложили — ваш голос учтён (предложили 2 человека).');
+    i = submit(petya, 'Dead Lock');
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.last().content, 'Вы уже предлагали эту игру — она ждёт решения модераторов.');
+    i = submit(vasya, 'valorant');
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.last().content, 'Такая игра уже есть — «Valorant». Найдите её в «Выбрать игры».');
+    i = submit(vasya, 'https://spam');
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.last().content, 'Напишите название игры — до 50 символов, без ссылок и упоминаний.');
+    await GameService.save({ id: 's-dota', guildId: guild.id, kind: 'suggestion', key: 'dota2', name: 'Dota 2', voters: ['x'], status: 'rejected', reason: 'Не подходит' });
+    i = submit(vasya, 'Dota 2');
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.last().content, 'Эту игру уже предлагали, и модераторы её не добавили. Причина: Не подходит');
+    await gamesModule.handleInteraction(submit(vasya, 'Rust'));
+    await gamesModule.handleInteraction(submit(vasya, 'Apex'));
+    i = submit(vasya, 'Tarkov');
+    await gamesModule.handleInteraction(i);
+    assert.strictEqual(i.last().content, 'У вас уже 3 предложения на рассмотрении — дождитесь решения модераторов.');
+    for (const [key, doc] of docs) if (doc.kind === 'suggestion') docs.delete(key);
 }
 
 async function autocomplete() {
@@ -413,6 +456,7 @@ async function refusals() {
     assert.ok(play.data.toJSON().options.find(o => o.name === 'игра').autocomplete);
     await picker();
     await pages();
+    await suggesting();
     await autocomplete();
     const call = await calling();
     await buttons(call);

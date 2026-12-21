@@ -2,7 +2,8 @@ const cron = require('node-cron');
 const { MessageFlags } = require('discord.js');
 const GameService = require('./GameService');
 const GameCallService = require('./GameCallService');
-const { buildPickerPage, buildSearchModal, chunkGames } = require('./card');
+const SuggestionService = require('./SuggestionService');
+const { buildPickerPage, buildSearchModal, buildSuggestModal, chunkGames, plural } = require('./card');
 
 const MISSING_PERMISSIONS = 50013;
 const INVALID_FORM_BODY = 50035;
@@ -106,6 +107,30 @@ async function submitPick(interaction, index) {
     await reply(parts.length ? parts.join(' ') : 'Ничего не изменилось.');
 }
 
+/** What the member hears back after «Предложить игру» */
+function suggestionReply(result, name) {
+    switch (result.code) {
+        case 'created': return `Спасибо! Модераторы посмотрят предложение «${name}». Когда решат, бот напишет вам в личные сообщения.`;
+        case 'voted': return `Эту игру уже предложили — ваш голос учтён (предложили ${result.votes} ${plural(result.votes, ['человек', 'человека', 'человек'])}).`;
+        case 'already_voted': return 'Вы уже предлагали эту игру — она ждёт решения модераторов.';
+        case 'game_exists': return `Такая игра уже есть — «${result.gameName}». Найдите её в «Выбрать игры».`;
+        case 'rejected': return `Эту игру уже предлагали, и модераторы её не добавили.${result.reason ? ` Причина: ${result.reason}` : ''}`;
+        case 'too_many': return `У вас уже ${result.limit} предложения на рассмотрении — дождитесь решения модераторов.`;
+        case 'invalid_comment': return 'Комментарий — до 150 символов, без ссылок и упоминаний.';
+        default: return 'Напишите название игры — до 50 символов, без ссылок и упоминаний.';
+    }
+}
+
+async function submitSuggestion(interaction) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const member = await memberOf(interaction);
+    const result = await SuggestionService.suggest(interaction.guild, member, {
+        name: interaction.fields.getTextInputValue('name'),
+        comment: interaction.fields.getTextInputValue('comment')
+    });
+    await interaction.editReply({ content: suggestionReply(result, result.suggestion?.name), allowedMentions: { parse: [] } });
+}
+
 async function join(interaction, callId) {
     await interaction.deferUpdate();
     await serial(callId, async () => {
@@ -136,7 +161,7 @@ async function close(interaction, callId) {
     });
 }
 
-// game:pick | game:page:<n>:<b|n|r>[:<query>] | game:toggle:<gameId>:<page>[:<query>] | game:search → form game:find | game:select:<n> (pickers opened before look v2) | game:join:<callId> | game:close:<callId>
+// game:pick | game:page:<n>:<b|n|r>[:<query>] | game:toggle:<gameId>:<page>[:<query>] | game:search → form game:find | game:suggest → form game:suggested | game:select:<n> (pickers opened before look v2) | game:join:<callId> | game:close:<callId>
 async function handleInteraction(interaction) {
     if (!interaction.guild) return;
     const [, action, arg] = String(interaction.customId).split(':');
@@ -147,6 +172,8 @@ async function handleInteraction(interaction) {
     if (action === 'toggle' && arg && interaction.isButton()) return toggleGame(interaction, arg, Number(parts[3]) || 0, parts.slice(4).join(':'));
     // The form answers the click itself: no defer before it
     if (action === 'search' && interaction.isButton()) return interaction.showModal(buildSearchModal());
+    if (action === 'suggest' && interaction.isButton()) return interaction.showModal(buildSuggestModal());
+    if (action === 'suggested' && interaction.isModalSubmit?.()) return submitSuggestion(interaction);
     if (action === 'find' && interaction.isModalSubmit?.()) return showPage(interaction, 0, interaction.fields.getTextInputValue('q'));
     if (action === 'join' && arg && interaction.isButton()) return join(interaction, arg);
     if (action === 'close' && arg && interaction.isButton()) return close(interaction, arg);

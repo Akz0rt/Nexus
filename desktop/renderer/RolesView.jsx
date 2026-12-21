@@ -281,6 +281,15 @@ export default function RolesView({ guildId, revision, job, onJob, onOpenMember,
     const [roles, setRoles] = useState(null);
     const [error, setError] = useState(null);
     const [reloadRoles, setReloadRoles] = useState(0);
+    const [suggestions, setSuggestions] = useState(0); // game suggestions waiting for a decision
+
+    useEffect(() => {
+        let cancelled = false;
+        apiGet(`/guilds/${guildId}/roles/games`)
+            .then(data => { if (!cancelled) setSuggestions(data.suggestions?.length || 0); })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [guildId, revision]);
 
     useEffect(() => { setTab('roles'); }, [guildId]);
     useEffect(() => {
@@ -314,6 +323,9 @@ export default function RolesView({ guildId, revision, job, onJob, onOpenMember,
                     {TABS.map(t => (
                         <button key={t.id} role="tab" aria-selected={tab === t.id} className={`tab ${tab === t.id ? 'is-active' : ''}`} onClick={() => setTab(t.id)}>
                             {t.label}
+                            {t.id === 'games' && suggestions > 0 && (
+                                <span className="action-badge tab-badge" title="Новые предложения игр">{suggestions}</span>
+                            )}
                         </button>
                     ))}
                 </div>

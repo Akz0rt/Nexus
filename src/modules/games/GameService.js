@@ -88,9 +88,9 @@ class GameService {
         return member?.permissions.has(PermissionFlagsBits.ManageRoles) ? member : null;
     }
 
-    /** @returns {Promise<{ ok: true, fields } | { ok: false, field, code, roleName? }>} */
-    async validate(guild, actorMember, body, { exceptId = null } = {}) {
-        const fail = (field, code, extra = {}) => ({ ok: false, field, code, ...extra });
+    /** Everything but the role: name, description, other names, emoji, cooldown */
+    validateFields(guild, body) {
+        const fail = (field, code) => ({ ok: false, field, code });
         const name = String(body.name ?? '').trim();
         if (!name || name.length > 50) return fail('name', 'invalid_name');
         const description = String(body.description ?? '').trim();
@@ -103,6 +103,14 @@ class GameService {
             ? DEFAULT_COOLDOWN
             : Number(body.cooldownMinutes);
         if (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 1 || cooldownMinutes > MAX_COOLDOWN) return fail('cooldownMinutes', 'invalid_cooldown');
+        return { ok: true, fields: { name, emoji, description, aliases, cooldownMinutes } };
+    }
+
+    /** @returns {Promise<{ ok: true, fields } | { ok: false, field, code, roleName? }>} */
+    async validate(guild, actorMember, body, { exceptId = null } = {}) {
+        const fail = (field, code, extra = {}) => ({ ok: false, field, code, ...extra });
+        const checked = this.validateFields(guild, body);
+        if (!checked.ok) return checked;
 
         const role = guild.roles.cache.get(String(body.roleId ?? ''));
         const problem = roleProblem(guild, actorMember, role);
@@ -110,7 +118,7 @@ class GameService {
         if (isDangerous(role)) return fail('roleId', 'role_dangerous', { roleName: role.name });
         const games = await this.list(guild.id);
         if (games.some(game => game.roleId === role.id && game.id !== exceptId)) return fail('roleId', 'role_taken');
-        return { ok: true, fields: { roleId: role.id, name, emoji, description, aliases, cooldownMinutes } };
+        return { ok: true, fields: { roleId: role.id, ...checked.fields } };
     }
 
     /** What stops this game from working: role_not_found, bot_cannot_role, role_dangerous, ping_blocked */

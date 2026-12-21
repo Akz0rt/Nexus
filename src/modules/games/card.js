@@ -105,9 +105,10 @@ function buildShowcaseMessage(games, guild, { calls = [] } = {}) {
         .addTextDisplayComponents(t => t.setContent(`${callsText}\n${popularLine}\n`))
         .addSeparatorComponents(sep => sep)
         .addActionRowComponents(row => row.setComponents(
-            new ButtonBuilder().setCustomId('game:pick').setLabel('Выбрать игры').setStyle(ButtonStyle.Primary)
+            new ButtonBuilder().setCustomId('game:pick').setLabel('Выбрать игры').setStyle(ButtonStyle.Primary),
+            new ButtonBuilder().setCustomId('game:suggest').setLabel('Предложить игру').setStyle(ButtonStyle.Secondary)
         ))
-        .addTextDisplayComponents(t => t.setContent(`-# ${gamesCount(games.length)} · поиск по названию внутри`));
+        .addTextDisplayComponents(t => t.setContent(`-# ${gamesCount(games.length)} · поиск по названию внутри · нет вашей игры — предложите`));
     return { components: [container], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 
@@ -138,7 +139,7 @@ function buildPickerPage(games, member, page = 0, { query = '' } = {}) {
         .setAccentColor(BRAND)
         .addTextDisplayComponents(t => t.setContent(`### Выбор игр\n${hint}`));
     if (shown.length === 0) {
-        container.addTextDisplayComponents(t => t.setContent('Ничего не нашлось. Попробуйте часть названия или первые буквы — например, «cs».'));
+        container.addTextDisplayComponents(t => t.setContent('Ничего не нашлось. Попробуйте часть названия или первые буквы — например, «cs». Игры нет на сервере — предложите её.'));
     }
     for (const game of shown.slice(current * PICKER_PAGE_SIZE, (current + 1) * PICKER_PAGE_SIZE)) {
         const text = `**${game.name}**${game.description ? `\n${game.description}` : ''}`;
@@ -166,8 +167,24 @@ function buildPickerPage(games, member, page = 0, { query = '' } = {}) {
     }
     buttons.push(new ButtonBuilder().setCustomId('game:search').setLabel('🔍 Найти').setStyle(ButtonStyle.Primary));
     if (q) buttons.push(new ButtonBuilder().setCustomId('game:page:0:r').setLabel('Сбросить').setStyle(ButtonStyle.Secondary));
+    if (q && shown.length === 0) buttons.push(new ButtonBuilder().setCustomId('game:suggest').setLabel('Предложить игру').setStyle(ButtonStyle.Success));
     const components = [container, new ActionRowBuilder().addComponents(...buttons)];
     return { payload: { components, flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } }, page: current, pages };
+}
+
+/** «Предложить игру»: the name and why */
+function buildSuggestModal() {
+    return new ModalBuilder()
+        .setCustomId('game:suggested')
+        .setTitle('Предложить игру')
+        .addComponents(
+            new ActionRowBuilder().addComponents(new TextInputBuilder()
+                .setCustomId('name').setLabel('Название игры').setPlaceholder('Например: Deadlock')
+                .setStyle(TextInputStyle.Short).setMaxLength(50).setRequired(true)),
+            new ActionRowBuilder().addComponents(new TextInputBuilder()
+                .setCustomId('comment').setLabel('Комментарий (необязательно)').setPlaceholder('Например: играем вчетвером по вечерам')
+                .setStyle(TextInputStyle.Paragraph).setMaxLength(150).setRequired(false))
+        );
 }
 
 /** The «🔍 Найти» form */
@@ -295,4 +312,4 @@ function buildCallMessage(call, guild, { ping = false } = {}) {
     };
 }
 
-module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, buildSearchModal, cleanQuery, countComponents, gamesCount, plural, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, buildLegacyCallMessage, stamp };
+module.exports = { BRAND, ICON_SIZE, PICKER_PAGE_SIZE, buildPickerPage, buildSearchModal, buildSuggestModal, cleanQuery, countComponents, gamesCount, plural, iconOf, gameLabel, chunkGames, buildShowcaseMessage, buildCallMessage, buildLegacyCallMessage, stamp };

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiDelete, apiGet, apiPost, apiPut, describeError } from './api.js';
 import { ErrorState } from './States.jsx';
-import { ROLE_PROBLEMS } from './format.js';
+import { ROLE_PROBLEMS, formatDateTime } from './format.js';
 import Dialog from './Dialog.jsx';
 
 const SAVE_ERRORS = {
@@ -14,8 +14,16 @@ const SAVE_ERRORS = {
     role_dangerous: 'Роль даёт модераторские права — её нельзя выдавать самому себе.',
     channel_not_found: 'Выберите текстовый канал.',
     bot_cannot_channel: 'Бот не может писать в этот канал.',
-    no_games: 'Сначала добавьте хотя бы одну игру.'
+    no_games: 'Сначала добавьте хотя бы одну игру.',
+    invalid_icon: 'Иконка: картинка PNG, JPG или WebP до 256 КБ.',
+    icons_unavailable: 'Иконки ролей доступны только на сервере с бустом 2-го уровня.',
+    bot_cannot_create_role: 'Бот не может создавать роли: дайте ему право «Управлять ролями».',
+    suggestion_not_found: 'Этого предложения уже нет.',
+    suggestion_decided: 'По этому предложению уже решили.',
+    invalid_reason: 'Причина — до 200 символов.'
 };
+
+const MAX_ICON_BYTES = 256 * 1024;
 
 export const GAME_PROBLEMS = {
     role_not_found: 'роль удалена в Discord',
@@ -36,9 +44,14 @@ function roleText(role) {
     return role.name ? role.name : `роль без названия · позиция ${role.position}`;
 }
 
-function GameDialog({ guildId, game, roles, games, onClose, toast }) {
+/**
+ * New game, edit a game, or approve a suggestion (suggestion set): then the bot creates the
+ * role itself and the form asks for its icon instead of a role.
+ */
+function GameDialog({ guildId, game, roles, games, suggestion = null, roleIcons = false, onClose, toast }) {
     const [roleId, setRoleId] = useState(game?.role?.id || '');
-    const [name, setName] = useState(game?.name || '');
+    const [name, setName] = useState(game?.name || suggestion?.name || '');
+    const [icon, setIcon] = useState(null); // data URL
     const [emoji, setEmoji] = useState(game?.emoji || '');
     const [description, setDescription] = useState(game?.description || '');
     const [aliases, setAliases] = useState((game?.aliases || []).join(', '));
@@ -50,20 +63,22 @@ function GameDialog({ guildId, game, roles, games, onClose, toast }) {
     const submit = async () => {
         setBusy(true);
         const body = { roleId, name, emoji, description, aliases, cooldownMinutes: Number(cooldown) };
-        const result = game
-            ? await apiPut(`/guilds/${guildId}/roles/games/${game.id}`, body)
-            : await apiPost(`/guilds/${guildId}/roles/games`, body);
+        const result = suggestion
+            ? await apiPost(`/guilds/${guildId}/roles/games/suggestions/${suggestion.id}/approve`, { ...body, roleId: undefined, icon: icon || undefined })
+            : game
+                ? await apiPut(`/guilds/${guildId}/roles/games/${game.id}`, body)
+                : await apiPost(`/guilds/${guildId}/roles/games`, body);
         setBusy(false);
         if (!result.ok) {
             setError(SAVE_ERRORS[result.error] || ROLE_PROBLEMS[result.error] || describeError(result));
             return;
         }
-        toast(game ? 'Игра сохранена' : 'Игра добавлена');
+        toast(suggestion ? 'Игра добавлена, авторам предложения придёт сообщение' : game ? 'Игра сохранена' : 'Игра добавлена');
         onClose();
     };
 
     return (
-        <Dialog title={game ? `Изменить «${game.name}»` : 'Новая игра'} onClose={onClose} onSubmit={submit} busy={busy}
+        <Dialog title={suggestion ? `Одобрить «${suggestion.name}»` : game ? `Изменить «${game.name}»` : 'Новая игра'} onClose={onClose} onSubmit={submit} busy={busy}
             submitLabel={game ? 'Сохранить' : 'Добавить'} wide>
             <div className="settings-grid">
                 <label className="field">
@@ -88,6 +103,7 @@ function GameDialog({ guildId, game, roles, games, onClose, toast }) {
                 Пауза между пингами, минут
                 <input type="number" min={1} max={1440} value={cooldown} onChange={e => setCooldown(e.target.value)} style={{ maxWidth: 140 }} />
             </label>
+            {suggestion ? <IconPicker roleIcons={roleIcons} icon={icon} onIcon={setIcon} onError={setError} /> : <>
             <h3>Роль игры</h3>
             {roles.length === 0 && <p className="muted">Нет подходящих ролей: роль должна быть ниже вашей роли и роли бота и без модераторских прав.</p>}
             <ul className="check-list role-checks">
@@ -105,6 +121,94 @@ function GameDialog({ guildId, game, roles, games, onClose, toast }) {
                     );
                 })}
             </ul>
+            </>}
+            {error && <p className="error">{error}</p>}
+        </Dialog>
+    );
+}
+
+/** The role icon for an approved suggestion: the bot creates a nameless role with it */
+function IconPicker({ roleIcons, icon, onIcon, onError }) {
+    const pick = event => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > MAX_ICON_BYTES) {
+            onError(SAVE_ERRORS.invalid_icon);
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => { onIcon(reader.result); onError(null); };
+        reader.readAsDataURL(file);
+    };
+    return (
+        <>
+            <h3>Роль игры</h3>
+            <p className="muted small">Бот сам создаст роль без названия, как у остальных игр, и поставит её рядом с ними.</p>
+            {roleIcons ? (
+                <div className="icon-pick">
+                    {icon ? <img className="icon-preview" src={icon} alt="Иконка роли" /> : <span className="icon-preview" aria-hidden="true" />}
+                    <label className="btn btn-quiet">
+                        {icon ? 'Другая картинка' : 'Выбрать иконку'}
+                        <input type="file" accept="image/png,image/jpeg,image/webp" onChange={pick} hidden />
+                    </label>
+                    <span className="muted small">PNG, JPG или WebP до 256 КБ, лучше квадрат 256×256</span>
+                </div>
+            ) : (
+                <p className="error small">На сервере нет буста 2-го уровня — иконку роли поставить нельзя. Роль создастся без иконки, и в Discord её не будет видно.</p>
+            )}
+        </>
+    );
+}
+
+/** Games members suggested in Discord: approve (opens the game form) or reject with a reason */
+function SuggestionsBlock({ items, onApprove, onReject }) {
+    return (
+        <div className="preset suggestions">
+            <div className="preset-head">
+                <strong>Предложения участников · {items.length}</strong>
+            </div>
+            <p className="muted small">Участники предлагают игры кнопкой «Предложить игру» в витрине. Авторам придёт личное сообщение с решением.</p>
+            {items.map(item => (
+                <div key={item.id} className="suggestion-row">
+                    <div className="suggestion-text">
+                        <strong>{item.name}</strong>
+                        {item.comment && <p className="small">{item.comment}</p>}
+                        <p className="muted small">
+                            {item.author.name || 'участник'} · {formatDateTime(item.createdAt)}
+                            {item.votes > 1 && <> · предложили {item.votes} {item.votes % 10 >= 2 && item.votes % 10 <= 4 && (item.votes % 100 < 12 || item.votes % 100 > 14) ? 'человека' : 'человек'}</>}
+                        </p>
+                    </div>
+                    <div className="suggestion-actions">
+                        <button className="btn btn-primary" onClick={() => onApprove(item)}>Одобрить</button>
+                        <button className="btn btn-quiet" onClick={() => onReject(item)}>Отклонить</button>
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+function RejectDialog({ guildId, suggestion, onClose, toast }) {
+    const [reason, setReason] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState(null);
+    const submit = async () => {
+        setBusy(true);
+        const result = await apiPost(`/guilds/${guildId}/roles/games/suggestions/${suggestion.id}/reject`, { reason });
+        setBusy(false);
+        if (!result.ok) {
+            setError(SAVE_ERRORS[result.error] || describeError(result));
+            return;
+        }
+        toast('Предложение отклонено');
+        onClose();
+    };
+    return (
+        <Dialog title={`Отклонить «${suggestion.name}»?`} onClose={onClose} onSubmit={submit} busy={busy} submitLabel="Отклонить" submitTone="danger">
+            <label className="field">
+                Причина (необязательно, её увидят авторы)
+                <textarea autoFocus rows={3} value={reason} maxLength={200} placeholder="Например: почти никто не играет" onChange={e => setReason(e.target.value)} />
+            </label>
             {error && <p className="error">{error}</p>}
         </Dialog>
     );
@@ -156,6 +260,7 @@ export default function GamesTab({ guildId, revision, toast }) {
     const [retry, setRetry] = useState(0);
     const [dialog, setDialog] = useState(null); // { game|null }
     const [removing, setRemoving] = useState(null);
+    const [rejecting, setRejecting] = useState(null);
     const reload = () => setRetry(n => n + 1);
 
     useEffect(() => {
@@ -190,6 +295,9 @@ export default function GamesTab({ guildId, revision, toast }) {
                 <span className="muted small hint">Роли игр без названия: здесь задаётся, какая это игра. Участники зовут друг друга командой /play.</span>
             </div>
             {error && <ErrorState what="игры" error={error} onRetry={reload} />}
+            {data?.suggestions?.length > 0 && (
+                <SuggestionsBlock items={data.suggestions} onApprove={suggestion => setDialog({ game: null, suggestion })} onReject={setRejecting} />
+            )}
             {data && <ShowcaseBlock key={`${data.showcase.state}-${data.showcase.channelId}`} guildId={guildId} data={data} toast={toast} onChanged={reload} />}
             {data && items.length === 0 && (
                 <div className="empty"><h2>Игр пока нет</h2><p>Добавьте игру и выберите её роль — по иконке. Потом опубликуйте витрину.</p></div>
@@ -217,9 +325,10 @@ export default function GamesTab({ guildId, revision, toast }) {
                 ))}
             </ul>
             {dialog && data && (
-                <GameDialog guildId={guildId} game={dialog.game} roles={data.roles} games={items}
+                <GameDialog guildId={guildId} game={dialog.game} roles={data.roles} games={items} suggestion={dialog.suggestion || null} roleIcons={data.roleIcons}
                     onClose={() => { setDialog(null); reload(); }} toast={toast} />
             )}
+            {rejecting && <RejectDialog guildId={guildId} suggestion={rejecting} onClose={() => { setRejecting(null); reload(); }} toast={toast} />}
             {removing && (
                 <Dialog title={`Удалить игру «${removing.name}»?`} onClose={() => setRemoving(null)} onSubmit={remove} submitLabel="Удалить" submitTone="danger">
                     <p className="muted">Бот забудет описание игры, она пропадёт из витрины и /play. Роль и участники с ней останутся.</p>

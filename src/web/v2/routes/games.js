@@ -2,6 +2,7 @@ const express = require('express');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const RoleService = require('../../../services/RoleService');
 const GameService = require('../../../modules/games/GameService');
+const SuggestionService = require('../../../modules/games/SuggestionService');
 const { isDangerous } = require('../../../modules/rolemenus/RoleMenuService');
 const { actorOf } = require('../result');
 
@@ -15,8 +16,24 @@ const STATUS = {
     channel_not_found: 404,
     role_not_found: 404,
     bot_cannot_role: 409,
-    bot_cannot_channel: 409
+    bot_cannot_channel: 409,
+    suggestion_not_found: 404,
+    suggestion_decided: 409,
+    icons_unavailable: 409,
+    bot_cannot_create_role: 409
 };
+
+function describeSuggestion(guild, doc) {
+    const author = guild.members.cache.get(doc.authorId);
+    return {
+        id: doc.id,
+        name: doc.name,
+        comment: doc.comment || '',
+        votes: doc.voters.length,
+        createdAt: doc.createdAt,
+        author: { id: doc.authorId, name: author?.displayName || author?.user?.username || null }
+    };
+}
 
 // «Nameless» roles carry an invisible character (Discord requires a name): show them as nameless
 const INVISIBLE_RE = /[\s\u3164\u115f\u1160\u200b-\u200d\u2800\uffa0]/g;
@@ -72,7 +89,10 @@ router.get('/', async (req, res, next) => {
                 .sort((a, b) => (a.parent?.rawPosition ?? -1) - (b.parent?.rawPosition ?? -1) || a.rawPosition - b.rawPosition)
                 .map(c => ({ id: c.id, name: c.name, category: c.parent?.name || null })),
             showcase: await GameService.describeShowcase(guild),
-            botCanMentionAll: Boolean(guild.members.me?.permissions?.has(PermissionFlagsBits.MentionEveryone))
+            botCanMentionAll: Boolean(guild.members.me?.permissions?.has(PermissionFlagsBits.MentionEveryone)),
+            // Role icons need server boost level 2
+            roleIcons: Boolean(guild.features?.includes('ROLE_ICONS')),
+            suggestions: (await SuggestionService.pending(guild.id)).map(doc => describeSuggestion(guild, doc))
         });
     } catch (error) {
         next(error);
@@ -85,6 +105,11 @@ router.put('/showcase', run(
     (req, actor) => GameService.publishShowcase(req.guild, (req.body || {}).channelId, actor, 'panel'),
     async req => ({ showcase: await GameService.describeShowcase(req.guild) })
 ));
+// The body carries the role icon (≤ 256 KB as base64): this path has a bigger body limit (v2/index.js)
+router.post('/suggestions/:suggestionId/approve', run(
+    (req, actor) => SuggestionService.approve(req.guild, req.params.suggestionId, req.body || {}, actor, 'panel'), withGame));
+router.post('/suggestions/:suggestionId/reject', run(
+    (req, actor) => SuggestionService.reject(req.guild, req.params.suggestionId, (req.body || {}).reason, actor, 'panel'), () => ({})));
 router.put('/:gameId', run((req, actor) => GameService.update(req.guild, req.params.gameId, req.body || {}, actor, 'panel'), withGame));
 router.delete('/:gameId', run((req, actor) => GameService.delete(req.guild, req.params.gameId, actor, 'panel'), () => ({})));
 

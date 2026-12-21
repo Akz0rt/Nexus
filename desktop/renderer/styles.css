@@ -1590,3 +1590,12 @@ body:has(.action-bar) .toasts, body:has(.selection-bar.is-floating) .toasts { bo
 @media (max-width: 1180px) {
     .banner-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+.tab-badge { margin-left: 6px; vertical-align: 1px; }
+.suggestions { border-color: var(--accent); }
+.suggestion-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.suggestion-row:first-of-type { border-top: 0; }
+.suggestion-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.suggestion-actions { display: flex; gap: 6px; flex: none; }
+.icon-pick { display: flex; align-items: center; gap: 12px; }
+.icon-preview { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; background: var(--surface); flex: none; }

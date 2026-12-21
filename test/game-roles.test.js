@@ -189,6 +189,7 @@ async function showcase() {
     assert.strictEqual(galleryItems(payload).length, 0, 'no icon tiles');
     const button = buttonsOf(payload).find(b => b.custom_id === 'game:pick');
     assert.strictEqual(button.label, 'Выбрать игры');
+    assert.deepStrictEqual(buttonsOf(payload).map(b => [b.custom_id, b.label]), [['game:pick', 'Выбрать игры'], ['game:suggest', 'Предложить игру']]);
     const described = await GameService.describeShowcase(guild);
     assert.strictEqual(described.state, 'published');
     assert.strictEqual(described.messageUrl, `https://discord.com/channels/${guild.id}/${TEXT}/${published.showcase.messageId}`);

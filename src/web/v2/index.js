@@ -11,6 +11,8 @@ const { userRef } = require('./serialize');
  */
 function createV2Router({ hub = new SseHub().attach() } = {}) {
     const router = express.Router();
+    // Approving a game suggestion uploads the role icon (≤ 256 KB, base64 in JSON)
+    router.use(/^\/guilds\/[^/]+\/roles\/games\/suggestions\/[^/]+\/approve$/, express.json({ limit: '400kb' }));
     router.use(express.json({ limit: '100kb' }));
 
     // Logging out closes that session's live streams at once
