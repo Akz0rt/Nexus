@@ -11,9 +11,11 @@ const { userRef } = require('./serialize');
  */
 function createV2Router({ hub = new SseHub().attach() } = {}) {
     const router = express.Router();
-    // Approving a game suggestion uploads the role icon (≤ 256 KB, base64 in JSON)
-    router.use(/^\/guilds\/[^/]+\/roles\/games\/suggestions\/[^/]+\/approve$/, express.json({ limit: '400kb' }));
-    router.use(express.json({ limit: '100kb' }));
+    // Approving a game suggestion uploads the role icon (≤ 256 KB as base64): that route reads
+    // its own body, with a bigger limit, only after sign-in and the Manage Roles check
+    const json = express.json({ limit: '100kb' });
+    const APPROVE_RE = /^\/guilds\/[^/]+\/roles\/games\/suggestions\/[^/]+\/approve$/;
+    router.use((req, res, next) => (APPROVE_RE.test(req.path) ? next() : json(req, res, next)));
 
     // Logging out closes that session's live streams at once
     router.use('/auth', createAuthRouter(undefined, { onLogout: token => hub.closeSession(token) }));

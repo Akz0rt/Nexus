@@ -26,6 +26,14 @@ function ownEmoji(game) {
 }
 
 class GameEmojiService {
+    constructor() {
+        this.chain = Promise.resolve(); // uploads go one after another: no double upload
+        this.queued = new Set(); // emoji names waiting in the chain
+        this.failedAt = new Map(); // name → when its upload failed
+        this.FAILURE_BACKOFF_MS = 60 * 60 * 1000;
+        this.fetched = false;
+    }
+
     keyOf(game) {
         return keyOf(game);
     }
@@ -40,43 +48,66 @@ class GameEmojiService {
         if (role?.icon) {
             const name = nameFor(game, role);
             const emoji = this.manager(guild)?.cache.find(e => e.name === name);
-            return emoji ? { id: emoji.id, name: emoji.name } : null;
+            if (emoji) return { id: emoji.id, name: emoji.name };
+        } else if (role?.unicodeEmoji) {
+            return { name: role.unicodeEmoji };
         }
-        if (role?.unicodeEmoji) return { name: role.unicodeEmoji };
         return ownEmoji(game);
     }
 
+    recentlyFailed(name, now = Date.now()) {
+        const at = this.failedAt.get(name);
+        return at !== undefined && now - at < this.FAILURE_BACKOFF_MS;
+    }
+
     /** Make the missing emojis, replace those of changed icons. Never throws */
-    async sync(guild, games) {
+    sync(guild, games) {
         const manager = this.manager(guild);
-        if (!manager) return;
+        if (!manager) return Promise.resolve();
+        const work = [];
+        for (const game of games) {
+            const role = guild.roles.cache.get(game.roleId);
+            if (!role?.icon) continue;
+            const name = nameFor(game, role);
+            if (manager.cache.some(e => e.name === name) || this.queued.has(name) || this.recentlyFailed(name)) continue;
+            this.queued.add(name);
+            work.push({ game, role, name });
+        }
+        if (work.length === 0) return this.chain;
+        this.chain = this.chain.then(() => this.upload(manager, work)).catch(error =>
+            console.error('Games: emoji sync failed:', error.message || error));
+        return this.chain;
+    }
+
+    async upload(manager, work) {
         try {
             if (!this.fetched) {
                 await manager.fetch();
                 this.fetched = true;
             }
-            for (const game of games) {
-                const role = guild.roles.cache.get(game.roleId);
-                if (!role?.icon) continue;
-                const name = nameFor(game, role);
+            for (const { game, role, name } of work) {
                 if (manager.cache.some(e => e.name === name)) continue;
                 try {
                     await manager.create({ attachment: role.iconURL({ size: ICON_SIZE, extension: 'png' }), name });
+                    this.failedAt.delete(name);
                 } catch (error) {
+                    this.failedAt.set(name, Date.now());
                     console.error(`Games: emoji for «${game.name}» not made:`, error.message || error);
                     continue;
                 }
                 await this.removeOld(manager, game, name);
             }
-        } catch (error) {
-            console.error('Games: emoji sync failed:', error.message || error);
+        } finally {
+            for (const { name } of work) this.queued.delete(name);
         }
     }
 
     async removeOld(manager, game, keep = null) {
         const prefix = `${keyOf(game)}_`;
         for (const emoji of [...manager.cache.values()]) {
-            if (emoji.name.startsWith(prefix) && emoji.name !== keep) await manager.delete(emoji).catch(() => {});
+            if (!emoji.name.startsWith(prefix) || emoji.name === keep) continue;
+            // discord.js deletes over REST only: drop it from the cache too
+            if (await manager.delete(emoji).then(() => true, () => false)) manager.cache.delete(emoji.id);
         }
     }
 

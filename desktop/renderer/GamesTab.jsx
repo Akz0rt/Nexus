@@ -15,12 +15,13 @@ const SAVE_ERRORS = {
     channel_not_found: 'Выберите текстовый канал.',
     bot_cannot_channel: 'Бот не может писать в этот канал.',
     no_games: 'Сначала добавьте хотя бы одну игру.',
-    invalid_icon: 'Иконка: картинка PNG, JPG или WebP до 256 КБ.',
+    invalid_icon: 'Иконка: картинка PNG, JPG или WebP до 256 КБ. Discord мог не принять файл — попробуйте другой.',
     icons_unavailable: 'Иконки ролей доступны только на сервере с бустом 2-го уровня.',
     bot_cannot_create_role: 'Бот не может создавать роли: дайте ему право «Управлять ролями».',
     suggestion_not_found: 'Этого предложения уже нет.',
     suggestion_decided: 'По этому предложению уже решили.',
-    invalid_reason: 'Причина — до 200 символов.'
+    invalid_reason: 'Причина — до 200 символов.',
+    too_many_roles: 'На сервере уже 250 ролей — это предел Discord. Удалите ненужные роли.'
 };
 
 const MAX_ICON_BYTES = 256 * 1024;
@@ -153,7 +154,11 @@ function IconPicker({ roleIcons, icon, onIcon, onError }) {
                     </label>
                     <span className="muted small">PNG, JPG или WebP до 256 КБ, лучше квадрат 256×256</span>
                 </div>
-            ) : (
+            ) : null}
+            {roleIcons && !icon ? (
+                <p className="error small">Без иконки роль не будет видна в Discord — у ролей игр нет названия.</p>
+            ) : null}
+            {!roleIcons && (
                 <p className="error small">На сервере нет буста 2-го уровня — иконку роли поставить нельзя. Роль создастся без иконки, и в Discord её не будет видно.</p>
             )}
         </>

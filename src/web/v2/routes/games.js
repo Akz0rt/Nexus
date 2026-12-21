@@ -20,7 +20,8 @@ const STATUS = {
     suggestion_not_found: 404,
     suggestion_decided: 409,
     icons_unavailable: 409,
-    bot_cannot_create_role: 409
+    bot_cannot_create_role: 409,
+    too_many_roles: 409
 };
 
 function describeSuggestion(guild, doc) {
@@ -105,8 +106,8 @@ router.put('/showcase', run(
     (req, actor) => GameService.publishShowcase(req.guild, (req.body || {}).channelId, actor, 'panel'),
     async req => ({ showcase: await GameService.describeShowcase(req.guild) })
 ));
-// The body carries the role icon (≤ 256 KB as base64): this path has a bigger body limit (v2/index.js)
-router.post('/suggestions/:suggestionId/approve', run(
+// The body carries the role icon (≤ 256 KB as base64): read here, after sign-in and the Manage Roles gate (v2/index.js skips it)
+router.post('/suggestions/:suggestionId/approve', express.json({ limit: '400kb' }), run(
     (req, actor) => SuggestionService.approve(req.guild, req.params.suggestionId, req.body || {}, actor, 'panel'), withGame));
 router.post('/suggestions/:suggestionId/reject', run(
     (req, actor) => SuggestionService.reject(req.guild, req.params.suggestionId, (req.body || {}).reason, actor, 'panel'), () => ({})));

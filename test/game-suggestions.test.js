@@ -45,11 +45,19 @@ role(VAL, 5);
 const created = [];
 let nextRole = 1;
 let refuseCreate = false;
+let refusePosition = false;
+const removedRoles = [];
 guild.roles.create = async options => {
-    if (refuseCreate) throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+    if (refuseCreate) throw Object.assign(new Error(refuseCreate.message || 'Missing Permissions'), { code: refuseCreate.code || 50013 });
+    await new Promise(resolve => setTimeout(resolve, 5)); // Discord takes a moment
     created.push(options);
-    const r = role(`55000000000000000${nextRole++}`, options.position);
-    r.delete = async () => { guild.roles.cache.delete(r.id); r.deleted = true; };
+    const r = role(`55000000000000000${nextRole++}`, 1);
+    r.delete = async () => { guild.roles.cache.delete(r.id); r.deleted = true; removedRoles.push(r.id); };
+    r.setPosition = async position => {
+        if (refusePosition) throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+        r.position = position;
+        return r;
+    };
     return r;
 };
 const modMember = makeMember(guild, MOD, { position: 20, perms: flag => flag === PermissionFlagsBits.ManageRoles });
@@ -82,13 +90,13 @@ async function suggesting() {
     assert.deepStrictEqual([vote.ok, vote.code, vote.votes], [true, 'voted', 2]);
 
     // At most 3 pending suggestions per author (votes don't count)
-    await s(a, 'Dota 2');
+    await s(a, 'Dota 2 ||спойлер||');
     await s(a, 'Rust');
     assert.strictEqual((await s(a, 'Apex Legends')).code, 'too_many');
     assert.strictEqual((await s(b, 'Apex Legends')).code, 'created');
 
     const pending = await SuggestionService.pending(guild.id);
-    assert.deepStrictEqual(pending.map(p => [p.name, p.voters.length]), [['Dead lock', 2], ['Dota 2', 1], ['Rust', 1], ['Apex Legends', 1]]);
+    assert.deepStrictEqual(pending.map(p => [p.name, p.voters.length]), [['Dead lock', 2], ['Dota 2 ||спойлер||', 1], ['Rust', 1], ['Apex Legends', 1]]);
     assert.deepStrictEqual(await SuggestionService.pending('other-guild'), [], 'isolation');
     return doc;
 }
@@ -105,18 +113,37 @@ async function approving(doc) {
     // The bot can't create roles: nothing saved
     refuseCreate = true;
     assert.strictEqual((await SuggestionService.approve(guild, doc.id, body, mod, 'panel')).code, 'bot_cannot_create_role');
+    refuseCreate = { code: 50035, message: 'Invalid Form Body: image' };
+    assert.strictEqual((await SuggestionService.approve(guild, doc.id, body, mod, 'panel')).code, 'invalid_icon', 'Discord refused the picture');
+    refuseCreate = { code: 30005, message: 'Maximum number of guild roles reached (250)' };
+    assert.strictEqual((await SuggestionService.approve(guild, doc.id, body, mod, 'panel')).code, 'too_many_roles');
     refuseCreate = false;
+    // Made but couldn't be moved next to the game roles → removed again
+    refusePosition = true;
+    assert.strictEqual((await SuggestionService.approve(guild, doc.id, body, mod, 'panel')).code, 'bot_cannot_create_role');
+    refusePosition = false;
+    assert.strictEqual(removedRoles.length, 1, 'no orphan role');
+    assert.strictEqual(guild.roles.cache.filter(r => r.id.startsWith('55')).size, 0);
+    created.length = 0;
     assert.strictEqual((await GameService.get(guild.id, doc.id)).status, 'pending');
 
-    const result = await SuggestionService.approve(guild, doc.id, body, mod, 'panel');
+    // Two moderators press «Одобрить» at the same moment: one role, one game
+    const [result, second] = await Promise.all([
+        SuggestionService.approve(guild, doc.id, body, mod, 'panel'),
+        SuggestionService.approve(guild, doc.id, body, mod, 'panel')
+    ]);
     assert.ok(result.ok, JSON.stringify(result));
+    assert.strictEqual(second.code, 'suggestion_decided');
+    assert.strictEqual(created.length, 1, 'one role');
+    assert.strictEqual((await GameService.list(guild.id)).filter(g => g.name === 'Deadlock').length, 1, 'one game');
+    await SuggestionService.notices; // DMs go out after the answer
     const options = created.at(-1);
     assert.strictEqual(options.name, 'ㅤ', 'nameless, like the other game roles');
     assert.ok(Buffer.isBuffer(options.icon) && options.icon.toString() === 'fake png');
     assert.deepStrictEqual([options.mentionable, options.hoist, options.permissions], [true, false, []]);
-    assert.strictEqual(options.position, 6, 'right above the highest game role');
+    assert.strictEqual(guild.roles.cache.get(result.game.roleId).position, 6, 'right above the highest game role');
     const game = result.game;
-    assert.deepStrictEqual([game.name, game.emoji, game.description, game.aliases, game.cooldownMinutes, game.roleId], ['Deadlock', '🔫', 'MOBA-шутер', ['дедлок'], 30, guild.roles.cache.find(r => r.position === 6).id]);
+    assert.deepStrictEqual([game.name, game.emoji, game.description, game.aliases, game.cooldownMinutes, game.roleId], ['Deadlock', '🔫', 'MOBA-шутер', ['дедлок'], 30, game.roleId]);
     const decided = await GameService.get(guild.id, doc.id);
     assert.deepStrictEqual([decided.status, decided.gameId, decided.decidedBy], ['approved', game.id, MOD]);
     assert.ok(logged.includes('game.suggestion_approved'));
@@ -131,13 +158,14 @@ async function approving(doc) {
     assert.strictEqual((await SuggestionService.approve(guild, rust.id, { name: 'Rust', icon: PNG }, mod, 'panel')).code, 'icons_unavailable');
     const plain = await SuggestionService.approve(guild, rust.id, { name: 'Rust' }, mod, 'panel');
     assert.ok(plain.ok);
+    await SuggestionService.notices;
     assert.strictEqual(created.at(-1).icon, undefined);
-    assert.strictEqual(created.at(-1).position, 7, 'above the new highest game role');
+    assert.strictEqual(guild.roles.cache.get(plain.game.roleId).position, 7, 'above the new highest game role');
     guild.features = ['ROLE_ICONS'];
 
     // A game creation refused after the role was made → the role is removed again
     const before = guild.roles.cache.size;
-    const dota = (await SuggestionService.pending(guild.id)).find(p => p.name === 'Dota 2');
+    const dota = (await SuggestionService.pending(guild.id)).find(p => p.name === 'Dota 2 ||спойлер||');
     const realCreate = GameService.create;
     GameService.create = async () => ({ ok: false, code: 'role_higher', field: 'roleId' });
     const failed = await SuggestionService.approve(guild, dota.id, { name: 'Dota 2' }, mod, 'panel');
@@ -148,15 +176,16 @@ async function approving(doc) {
 }
 
 async function rejecting() {
-    const dota = (await SuggestionService.pending(guild.id)).find(p => p.name === 'Dota 2');
+    const dota = (await SuggestionService.pending(guild.id)).find(p => p.name === 'Dota 2 ||спойлер||');
     assert.strictEqual((await SuggestionService.reject(guild, dota.id, 'x'.repeat(201), mod, 'panel')).code, 'invalid_reason');
     assert.strictEqual((await SuggestionService.reject(guild, dota.id, '', { id: A }, 'panel')).code, 'forbidden');
     const res = await SuggestionService.reject(guild, dota.id, 'Почти никто не играет', mod, 'panel');
     assert.ok(res.ok);
+    await SuggestionService.notices;
     assert.strictEqual((await GameService.get(guild.id, dota.id)).status, 'rejected');
-    assert.match(a.dms.at(-1).content, /Dota 2.*не добавили.*Почти никто не играет/s);
+    assert.match(a.dms.at(-1).content, /Dota 2 \\\|\\\|спойлер\\\|\\\|.*не добавили.*Почти никто не играет/s, 'markdown of a member is escaped');
     assert.ok(logged.includes('game.suggestion_rejected'));
-    const again = await SuggestionService.suggest(guild, b, { name: 'dota2' });
+    const again = await SuggestionService.suggest(guild, b, { name: 'dota2 спойлер' });
     assert.deepStrictEqual([again.code, again.reason], ['rejected', 'Почти никто не играет']);
     assert.strictEqual((await SuggestionService.reject(guild, dota.id, '', mod, 'panel')).code, 'suggestion_decided');
 
@@ -164,6 +193,7 @@ async function rejecting() {
     const apex = (await SuggestionService.pending(guild.id)).find(p => p.name === 'Apex Legends');
     await SuggestionService.suggest(guild, c, { name: 'Apex Legends' });
     assert.ok((await SuggestionService.reject(guild, apex.id, '', mod, 'panel')).ok);
+    await SuggestionService.notices;
     assert.match(b.dms.at(-1).content, /Apex Legends.*не добавили/s);
     assert.doesNotMatch(b.dms.at(-1).content, /Причина/, 'no reason → no reason line');
     assert.deepStrictEqual(await SuggestionService.pending(guild.id), []);

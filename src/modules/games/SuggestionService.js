@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const { escapeMarkdown } = require('discord.js');
 const GameService = require('./GameService');
 const { normalize } = require('./search');
 
@@ -26,6 +27,20 @@ function cleanText(value, max) {
 }
 
 class SuggestionService {
+    constructor() {
+        this.locks = new Map();
+        this.notices = Promise.resolve(); // DMs about decisions, sent after the panel got its answer
+    }
+
+    /** One decision per suggestion at a time (two moderators clicking at once) */
+    serial(key, task) {
+        const run = (this.locks.get(key) || Promise.resolve()).then(task, task);
+        const tail = run.catch(() => {});
+        this.locks.set(key, tail);
+        tail.then(() => { if (this.locks.get(key) === tail) this.locks.delete(key); });
+        return run;
+    }
+
     /** Every suggestion of a server, any status */
     async listAll(guildId) {
         await GameService.initialize();
@@ -111,6 +126,10 @@ class SuggestionService {
      * and icon — a data URL (png/jpeg/webp, ≤ 256 KB). Creates the role, then the game.
      */
     async approve(guild, id, body, actor, source) {
+        return this.serial(`${guild.id}/${id}`, () => this.approveNow(guild, id, body, actor, source));
+    }
+
+    async approveNow(guild, id, body, actor, source) {
         const actorMember = await GameService.fetchActor(guild, actor);
         if (!actorMember) return { ok: false, code: 'forbidden' };
         const found = await this.open(guild, id);
@@ -133,10 +152,19 @@ class SuggestionService {
                 permissions: [],
                 mentionable: true,
                 hoist: false,
-                position: await this.rolePosition(guild, actorMember),
                 reason: `Игра «${checked.fields.name}» по предложению участников`
             });
         } catch (error) {
+            if (error.code === 50013) return { ok: false, code: 'bot_cannot_create_role' };
+            if (error.code === 50035) return { ok: false, field: 'icon', code: 'invalid_icon' };
+            if (error.code === 30005) return { ok: false, code: 'too_many_roles' };
+            throw error;
+        }
+        // Moved next to the game roles separately: a failed move must not leave an orphan role
+        try {
+            await role.setPosition(await this.rolePosition(guild, actorMember), { reason: 'Рядом с ролями игр' });
+        } catch (error) {
+            await role.delete('Не удалось поставить роль игры на место').catch(() => {});
             if (error.code === 50013) return { ok: false, code: 'bot_cannot_create_role' };
             throw error;
         }
@@ -153,11 +181,15 @@ class SuggestionService {
         await GameService.log(guild.id, 'game.suggestion_approved', actor, source, { suggestionId: doc.id, gameId: made.game.id, gameName: made.game.name, votes: doc.voters.length });
         const showcase = await GameService.getShowcase(guild.id).catch(() => null);
         const link = showcase?.messageId ? ` Возьмите роль в «Игровые роли»: https://discord.com/channels/${guild.id}/${showcase.channelId}/${showcase.messageId}` : '';
-        await this.notify(guild, doc, `Игру «${made.game.name}», которую вы предлагали на сервере «${guild.name}», добавили!${link}`);
+        this.notifyLater(guild, doc, `Игру «${escapeMarkdown(made.game.name)}», которую вы предлагали на сервере «${escapeMarkdown(guild.name)}», добавили!${link}`);
         return { ok: true, game: made.game, suggestion: doc };
     }
 
     async reject(guild, id, reason, actor, source) {
+        return this.serial(`${guild.id}/${id}`, () => this.rejectNow(guild, id, reason, actor, source));
+    }
+
+    async rejectNow(guild, id, reason, actor, source) {
         const actorMember = await GameService.fetchActor(guild, actor);
         if (!actorMember) return { ok: false, code: 'forbidden' };
         const text = String(reason ?? '').trim();
@@ -168,8 +200,13 @@ class SuggestionService {
         Object.assign(doc, { status: 'rejected', reason: text, decidedBy: actor.id, decidedAt: new Date().toISOString() });
         await GameService.save(doc);
         await GameService.log(guild.id, 'game.suggestion_rejected', actor, source, { suggestionId: doc.id, gameName: doc.name, reason: text });
-        await this.notify(guild, doc, `Игру «${doc.name}», которую вы предлагали на сервере «${guild.name}», не добавили.${text ? `\nПричина: ${text}` : ''}`);
+        this.notifyLater(guild, doc, `Игру «${escapeMarkdown(doc.name)}», которую вы предлагали на сервере «${escapeMarkdown(guild.name)}», не добавили.${text ? `\nПричина: ${escapeMarkdown(text)}` : ''}`);
         return { ok: true, suggestion: doc };
+    }
+
+    notifyLater(guild, doc, content) {
+        this.notices = this.notices.then(() => this.notify(guild, doc, content)).catch(error =>
+            console.error('Games: suggestion DMs failed:', error.message || error));
     }
 
     /** DM everyone who suggested it; closed DMs or members who left are skipped */

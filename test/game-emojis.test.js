@@ -19,12 +19,14 @@ const application = {
         cache: emojis,
         fetch: async () => emojis,
         create: async ({ attachment, name }) => {
+            await new Promise(resolve => setTimeout(resolve, 5));
             created.push({ attachment, name });
             const emoji = { id: `90000000000000000${++made}`, name };
             emojis.set(emoji.id, emoji);
             return emoji;
         },
-        delete: async emoji => { deleted.push(emoji.name || emoji); emojis.delete(emoji.id || emoji); }
+        // Like discord.js: the REST call only, the cache keeps the emoji
+        delete: async emoji => { deleted.push(emoji.name || emoji); }
     }
 };
 const roles = new Collection([
@@ -37,7 +39,8 @@ const guild = { id: 'g1', roles: { cache: roles }, client: { application } };
 (async () => {
     // Nothing yet: nothing to show, a sync makes them
     assert.strictEqual(GameEmojiService.emojiFor(guild, GAME), null);
-    await GameEmojiService.sync(guild, [GAME, OTHER, PLAIN]);
+    // Several pickers open at once → each emoji uploaded once
+    await Promise.all([GameEmojiService.sync(guild, [GAME, OTHER, PLAIN]), GameEmojiService.sync(guild, [GAME, OTHER]), GameEmojiService.sync(guild, [OTHER])]);
     assert.deepStrictEqual(created.map(c => c.attachment), ['https://cdn/r1.png?128', 'https://cdn/r2.png?128']);
     for (const { name } of created) assert.match(name, /^g[0-9a-f]{20}_[0-9a-z]{8}$/, 'a valid emoji name (2–32, letters, digits, _)');
     const valorant = GameEmojiService.emojiFor(guild, GAME);
@@ -57,13 +60,24 @@ const guild = { id: 'g1', roles: { cache: roles }, client: { application } };
     await GameEmojiService.sync(guild, [GAME, OTHER, PLAIN]);
     assert.strictEqual(created.length, 3);
     assert.deepStrictEqual(deleted, [created[0].name]);
+    assert.ok(!emojis.some(e => e.name === created[0].name), 'gone from the cache too');
     assert.notDeepStrictEqual(GameEmojiService.emojiFor(guild, GAME), valorant);
 
     // An upload refused (limit, bad image): no throw, the button just has no picture
-    application.emojis.create = async () => { throw Object.assign(new Error('Maximum number of emojis reached'), { code: 30008 }); };
+    let attempts = 0;
+    const create = application.emojis.create;
+    application.emojis.create = async () => { attempts += 1; throw Object.assign(new Error('Maximum number of emojis reached'), { code: 30008 }); };
     roles.get('r2').icon = '1234123412341234';
     await GameEmojiService.sync(guild, [GAME, OTHER, PLAIN]);
     assert.strictEqual(GameEmojiService.emojiFor(guild, OTHER), null, 'the stale picture is not shown');
+    assert.deepStrictEqual(GameEmojiService.emojiFor(guild, { ...OTHER, emoji: '🪓' }), { name: '🪓' }, 'falls back to the game emoji');
+    await GameEmojiService.sync(guild, [OTHER]);
+    await GameEmojiService.sync(guild, [OTHER]);
+    assert.strictEqual(attempts, 1, 'a failed upload is not retried on every click');
+    GameEmojiService.FAILURE_BACKOFF_MS = 0;
+    await GameEmojiService.sync(guild, [OTHER]);
+    assert.strictEqual(attempts, 2, 'retried after the pause');
+    application.emojis.create = create;
 
     // The game deleted → its emoji goes too
     await GameEmojiService.forget(guild, GAME);

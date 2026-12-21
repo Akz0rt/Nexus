@@ -36,9 +36,7 @@ async function usableOf(guild) {
 
 /** A picker page with the role icons on the buttons; missing icons are made in the background */
 function pickerPage(guild, games, member, page, query = '') {
-    if (games.some(game => guild.roles.cache.get(game.roleId)?.icon && !GameEmojiService.emojiFor(guild, game))) {
-        GameEmojiService.sync(guild, games);
-    }
+    GameEmojiService.sync(guild, games); // a no-op unless an icon is missing (failed ones wait an hour)
     return buildPickerPage(games, member, page, { query, emojiOf: game => GameEmojiService.emojiFor(guild, game) });
 }
 

@@ -130,6 +130,8 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
         guild.roles.create = async options => {
             const id = `55000000000000000${++made}`;
             const r = { id, name: options.name, position: options.position, managed: false, editable: true, mentionable: true, color: 0, hexColor: '#000000', permissions: { has: () => false }, iconURL: () => null, members: new Collection(), iconBytes: options.icon?.length };
+            r.setPosition = async position => { r.position = position; return r; };
+            r.delete = async () => guild.roles.cache.delete(id);
             guild.roles.cache.set(id, r);
             return r;
         };
@@ -141,6 +143,11 @@ guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.Menti
         assert.deepStrictEqual(list.body.suggestions.map(x => [x.id, x.name, x.comment, x.votes, x.author.id]), [['s1', 'Deadlock', 'От Valve', 2, KICKER], ['s2', 'Rust', '', 1, KICKER]]);
         assert.ok(list.body.suggestions[0].author.name, 'author shown by name');
 
+        // The big body limit is only for a signed-in moderator on the approve path
+        const anon = await fetch(`${base}/games/suggestions/s1/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ icon: 'x'.repeat(500 * 1024) }) });
+        assert.strictEqual(anon.status, 401, 'no session → refused before the big body is read');
+        const elsewhere = await call('PUT', `/games/${val.body.game.id}`, { roleId: VAL, name: 'Valorant 5×5', description: 'x'.repeat(200 * 1024) });
+        assert.notStrictEqual(elsewhere.status, 200, 'other paths keep the 100 KB limit');
         // An icon of up to 256 KB fits through the API (base64 grows it by a third)
         const icon = `data:image/png;base64,${Buffer.alloc(250 * 1024, 1).toString('base64')}`;
         const approved = await call('POST', '/games/suggestions/s1/approve', { name: 'Deadlock', icon });
