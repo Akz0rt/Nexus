@@ -1,15 +1,18 @@
 const { CosmosClient } = require('@azure/cosmos');
 const crypto = require('node:crypto');
-const { PermissionFlagsBits } = require('discord.js');
+const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
 const AuditLogService = require('../../services/AuditLogService');
 const { roleProblem } = require('../../services/RoleService');
 const { isDangerous } = require('../rolemenus/RoleMenuService');
+const { buildShowcaseMessage } = require('./card');
 
 const CONTAINER = 'game_roles';
 const DEFAULT_COOLDOWN = 20;
 const MAX_COOLDOWN = 24 * 60;
 const CUSTOM_EMOJI_RE = /^<a?:\w{2,32}:(\d{17,20})>$/;
+const SHOWCASE_ID = 'showcase';
+const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
 /** '' | unicode emoji | custom emoji of this server; null = invalid */
 function cleanEmoji(guild, value) {
@@ -177,8 +180,93 @@ class GameService {
         return { ok: true };
     }
 
-    async refreshShowcase() {
-        return 'none';
+    /** Games members may pick and call: the role exists, the bot can give it, it is safe */
+    usableGames(guild, games) {
+        return games.filter(game => !this.problemsOf(guild, game).some(p => p !== 'ping_blocked'));
+    }
+
+    async getShowcase(guildId) {
+        const doc = await this.get(guildId, SHOWCASE_ID);
+        return doc?.kind === 'showcase' ? doc : null;
+    }
+
+    async saveShowcase(doc) {
+        return this.save({ ...doc, id: SHOWCASE_ID, kind: 'showcase' });
+    }
+
+    async fetchShowcaseMessage(guild, showcase) {
+        if (!showcase?.messageId) return null;
+        const channel = guild.channels.cache.get(showcase.channelId);
+        return channel?.messages.fetch(showcase.messageId).catch(() => null) || null;
+    }
+
+    async publishShowcase(guild, channelId, actor, source) {
+        const actorMember = await this.fetchActor(guild, actor);
+        if (!actorMember) return { ok: false, code: 'forbidden' };
+        const channel = guild.channels.cache.get(String(channelId || ''));
+        if (!channel || !TEXT_TYPES.has(channel.type)) return { ok: false, code: 'channel_not_found' };
+        const perms = channel.permissionsFor(guild.members.me);
+        if (![PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks].every(f => perms?.has(f))) {
+            return { ok: false, code: 'bot_cannot_channel' };
+        }
+        const games = this.usableGames(guild, await this.list(guild.id));
+        if (games.length === 0) return { ok: false, code: 'no_games' };
+
+        const payload = buildShowcaseMessage(games);
+        const old = await this.getShowcase(guild.id);
+        const existing = old?.channelId === channel.id ? await this.fetchShowcaseMessage(guild, old) : null;
+        let messageId;
+        if (existing) {
+            await existing.edit(payload);
+            messageId = existing.id;
+        } else {
+            if (old?.messageId) await guild.channels.cache.get(old.channelId)?.messages.delete(old.messageId).catch(() => {});
+            messageId = (await channel.send(payload)).id;
+        }
+        const showcase = await this.saveShowcase({ guildId: guild.id, channelId: channel.id, messageId, publishedBy: actor.id });
+        await this.log(guild.id, 'game.showcase_published', actor, source, { channelId: channel.id, gameCount: games.length });
+        return { ok: true, showcase };
+    }
+
+    /** After a catalog change: edit the showcase in place. @returns {'none'|'updated'|'missing'} */
+    async refreshShowcase(guild) {
+        const showcase = await this.getShowcase(guild.id);
+        if (!showcase) return 'none';
+        const message = await this.fetchShowcaseMessage(guild, showcase);
+        if (!message) return 'missing';
+        await message.edit(buildShowcaseMessage(this.usableGames(guild, await this.list(guild.id))));
+        return 'updated';
+    }
+
+    async describeShowcase(guild) {
+        const showcase = await this.getShowcase(guild.id);
+        if (!showcase) return { channelId: null, channelName: null, messageUrl: null, state: 'none' };
+        const message = await this.fetchShowcaseMessage(guild, showcase);
+        return {
+            channelId: showcase.channelId,
+            channelName: guild.channels.cache.get(showcase.channelId)?.name || null,
+            messageUrl: message ? `https://discord.com/channels/${guild.id}/${showcase.channelId}/${showcase.messageId}` : null,
+            state: message ? 'published' : 'missing'
+        };
+    }
+
+    /**
+     * A member submitted one picker select: selectedIds = ticked games, scopeIds = every game
+     * of that select. Only roles of usable games in scope change; one role write at most.
+     * @returns {Promise<{ ok: true, added: string[], removed: string[] }>}
+     */
+    async pick(guild, member, selectedIds, scopeIds) {
+        const scope = new Set(scopeIds.map(String));
+        const selected = new Set(selectedIds.map(String));
+        const games = this.usableGames(guild, await this.list(guild.id)).filter(game => scope.has(game.id));
+        const add = games.filter(game => selected.has(game.id) && !member.roles.cache.has(game.roleId));
+        const drop = games.filter(game => !selected.has(game.id) && member.roles.cache.has(game.roleId));
+        if (add.length || drop.length) {
+            const dropIds = new Set(drop.map(game => game.roleId));
+            const next = [...member.roles.cache.keys()].filter(id => !dropIds.has(id) && id !== guild.id);
+            await member.roles.set([...next, ...add.map(game => game.roleId)], 'Игровые роли');
+        }
+        return { ok: true, added: add.map(game => game.name), removed: drop.map(game => game.name) };
     }
 }
 

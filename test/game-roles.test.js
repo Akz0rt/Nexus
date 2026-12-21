@@ -123,8 +123,129 @@ async function catalog() {
     assert.strictEqual((await GameService.delete(guild, second.id, mod, 'panel')).code, 'game_not_found');
 }
 
+const card = require('../src/modules/games/card');
+
+async function showcase() {
+    docs.clear();
+    assert.strictEqual((await GameService.publishShowcase(guild, TEXT, mod, 'panel')).code, 'no_games');
+    const val = (await GameService.create(guild, { roleId: VAL, name: 'Valorant', emoji: '🎯', description: 'Ранкед' }, mod, 'panel')).game;
+    await GameService.create(guild, { roleId: CS, name: 'Counter-Strike 2' }, mod, 'panel');
+    assert.strictEqual((await GameService.publishShowcase(guild, TEXT, { id: A }, 'panel')).code, 'forbidden');
+    assert.strictEqual((await GameService.publishShowcase(guild, '699999999999999999', mod, 'panel')).code, 'channel_not_found');
+    assert.deepStrictEqual((await GameService.describeShowcase(guild)).state, 'none');
+
+    const published = await GameService.publishShowcase(guild, TEXT, mod, 'panel');
+    assert.ok(published.ok);
+    const payload = sent.at(-1);
+    const text = payload.embeds[0].data.description;
+    assert.match(text, /🎯 \*\*Valorant\*\* — Ранкед/);
+    assert.match(text, /\*\*Counter-Strike 2\*\*/);
+    assert.strictEqual(payload.components[0].components[0].data.custom_id, 'game:pick');
+    assert.deepStrictEqual(payload.allowedMentions, { parse: [] });
+    const described = await GameService.describeShowcase(guild);
+    assert.strictEqual(described.state, 'published');
+    assert.strictEqual(described.messageUrl, `https://discord.com/channels/${guild.id}/${TEXT}/${published.showcase.messageId}`);
+
+    // A catalog change edits the showcase in place
+    const message = messages.get(published.showcase.messageId);
+    await GameService.update(guild, val.id, { roleId: VAL, name: 'Valorant', emoji: '🎯', description: 'Ранкед и анрейтед' }, mod, 'panel');
+    assert.strictEqual(message.edits, 1);
+    assert.match(message.payload.embeds[0].data.description, /Ранкед и анрейтед/);
+    assert.strictEqual(sent.length, 1, 'no second message');
+
+    // Re-publishing into the same channel edits too
+    await GameService.publishShowcase(guild, TEXT, mod, 'panel');
+    assert.strictEqual(sent.length, 1);
+
+    // A game whose role was deleted is left out of the showcase
+    guild.roles.cache.delete(CS);
+    assert.strictEqual(await GameService.refreshShowcase(guild), 'updated');
+    assert.doesNotMatch(message.payload.embeds[0].data.description, /Counter-Strike/);
+    role(CS, 2);
+
+    // Message deleted by hand → missing, no auto-repost
+    messages.delete(published.showcase.messageId);
+    assert.strictEqual(await GameService.refreshShowcase(guild), 'missing');
+    assert.strictEqual((await GameService.describeShowcase(guild)).state, 'missing');
+    assert.strictEqual(sent.length, 1);
+    await GameService.publishShowcase(guild, TEXT, mod, 'panel');
+    assert.strictEqual(sent.length, 2, 'publish again posts a new message');
+}
+
+function pickMember(id, roleIds) {
+    const member = makeMember(guild, id, {});
+    member.roles.cache = new Collection(roleIds.map(rid => [rid, guild.roles.cache.get(rid) || { id: rid }]));
+    member.calls = 0;
+    member.roles.set = async (ids, reason) => {
+        member.calls += 1;
+        member.reason = reason;
+        member.roles.cache = new Collection(ids.map(rid => [rid, guild.roles.cache.get(rid) || { id: rid }]));
+    };
+    return member;
+}
+
+async function picking() {
+    docs.clear();
+    const val = (await GameService.create(guild, { roleId: VAL, name: 'Valorant', emoji: '🎯', description: 'Ранкед' }, mod, 'panel')).game;
+    const cs = (await GameService.create(guild, { roleId: CS, name: 'Counter-Strike 2' }, mod, 'panel')).game;
+    const BOOST = '500000000000000009';
+    const ANIME = '500000000000000010';
+    role(BOOST, 1, { managed: true });
+    role(ANIME, 1);
+    const member = pickMember('200000000000000002', [VAL, BOOST, ANIME]);
+
+    // Picker: current games pre-selected
+    const games = await GameService.list(guild.id);
+    const reply = card.buildPickerReply(GameService.usableGames(guild, games), member);
+    const options = reply.components[0].components[0].options.map(o => o.data);
+    assert.deepStrictEqual(options.map(o => [o.label, o.value, Boolean(o.default)]), [['Valorant', val.id, true], ['Counter-Strike 2', cs.id, false]]);
+    assert.strictEqual(options[0].description, 'Ранкед');
+    assert.strictEqual(options[0].emoji.name, '🎯');
+    assert.strictEqual(reply.components[0].components[0].data.custom_id, 'game:select:0');
+    assert.strictEqual(reply.components[0].components[0].data.min_values, 0);
+    assert.strictEqual(reply.components[0].components[0].data.max_values, 2);
+
+    // Swap Valorant for CS: other roles (managed booster role too) stay, one write
+    let result = await GameService.pick(guild, member, [cs.id], [val.id, cs.id]);
+    assert.deepStrictEqual([result.added, result.removed], [['Counter-Strike 2'], ['Valorant']]);
+    assert.ok(member.roles.cache.has(BOOST) && member.roles.cache.has(ANIME) && member.roles.cache.has(CS) && !member.roles.cache.has(VAL));
+    assert.strictEqual(member.calls, 1);
+
+    // Nothing changed → no write
+    result = await GameService.pick(guild, member, [cs.id], [val.id, cs.id]);
+    assert.deepStrictEqual([result.added, result.removed, member.calls], [[], [], 1]);
+
+    // Ids outside the submitted select are ignored; unusable games are skipped
+    guild.roles.cache.get(VAL).editable = false;
+    result = await GameService.pick(guild, member, [val.id, 'nope'], [val.id, cs.id]);
+    assert.deepStrictEqual([result.added, result.removed], [[], ['Counter-Strike 2']]);
+    assert.ok(!member.roles.cache.has(VAL));
+    guild.roles.cache.get(VAL).editable = true;
+
+    // 30 games → selects of 25 + 5; picking in the first never touches the second
+    docs.clear();
+    const ids = [];
+    for (let i = 0; i < 30; i++) {
+        const roleId = `51000000000000${String(i).padStart(4, '0')}`;
+        role(roleId, 1);
+        await GameService.save({ id: `g${i}`, guildId: guild.id, kind: 'game', roleId, name: `Игра ${i}`, emoji: '', description: '', order: i, cooldownMinutes: 20, createdAt: new Date().toISOString() });
+        ids.push({ id: `g${i}`, roleId });
+    }
+    const many = await GameService.list(guild.id);
+    const big = card.buildPickerReply(GameService.usableGames(guild, many), member);
+    assert.deepStrictEqual(big.components.map(row => row.components[0].options.length), [25, 5]);
+    assert.strictEqual(big.components[1].components[0].data.custom_id, 'game:select:1');
+    assert.deepStrictEqual(card.chunkGames(many).map(chunk => chunk.length), [25, 5]);
+    const second = pickMember('200000000000000003', [ids[27].roleId]);
+    await GameService.pick(guild, second, [ids[0].id], card.chunkGames(many)[0].map(g => g.id));
+    assert.ok(second.roles.cache.has(ids[27].roleId), 'game of select #2 kept');
+    assert.ok(second.roles.cache.has(ids[0].roleId));
+}
+
 (async () => {
     await catalog();
+    await showcase();
+    await picking();
     console.log('game-roles: ok');
 })().catch(error => {
     console.error(error);
