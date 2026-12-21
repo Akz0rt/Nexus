@@ -7,12 +7,14 @@ import useSelection, { marqueeStyle } from './useSelection.js';
 import Dialog from './Dialog.jsx';
 import { MassRoleDialog, PresetDialog, RoleChip } from './RoleDialogs.jsx';
 import RoleMenusTab from './RoleMenusTab.jsx';
+import GamesTab from './GamesTab.jsx';
 
 const TABS = [
     { id: 'roles', label: 'Роли' },
     { id: 'presets', label: 'Пресеты' },
     { id: 'temp', label: 'Временные' },
-    { id: 'menus', label: 'Меню ролей' }
+    { id: 'menus', label: 'Меню ролей' },
+    { id: 'games', label: 'Игры' }
 ];
 
 const roleColor = color => (!color || color === '#000000' ? 'var(--muted)' : color);
@@ -323,6 +325,7 @@ export default function RolesView({ guildId, revision, job, onJob, onOpenMember,
             {tab === 'presets' && <PresetsTab guildId={guildId} revision={revision} toast={toast} />}
             {tab === 'temp' && <TempTab guildId={guildId} revision={revision} onOpenMember={onOpenMember} toast={toast} />}
             {tab === 'menus' && <RoleMenusTab guildId={guildId} revision={revision} toast={toast} />}
+            {tab === 'games' && <GamesTab guildId={guildId} revision={revision} toast={toast} />}
         </section>
     );
 }
