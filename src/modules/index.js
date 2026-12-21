@@ -18,6 +18,7 @@ const modules = [
     require('./reports'),
     require('./events'),
     require('./rolemenus'),
+    require('./games'),
     require('./economy'),
     require('./banner')
 ];
