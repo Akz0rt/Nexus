@@ -5,7 +5,7 @@ const config = require('../../config');
 const AuditLogService = require('../../services/AuditLogService');
 const { UNSAFE_RE } = require('../games/SuggestionService');
 const VoiceService = require('../voice/VoiceService');
-const { buildControlMessage } = require('./card');
+const { buildControlMessage, buildRoomsCard } = require('./card');
 
 /**
  * Private voice rooms «на вечер»: a member creates a voice channel hidden from everyone,
@@ -27,6 +27,7 @@ const MAX_LIMIT = 99;
 const MAX_CHANNEL_NAME = 100;
 const MISSING_PERMISSIONS = 50013;
 const MISSING_ACCESS = 50001;
+const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 const MARKDOWN_RE = /[*_~`|\\>#]/g;
 
 const ACCESS = { ViewChannel: true, Connect: true, Speak: true };
@@ -523,6 +524,51 @@ class RoomService {
                     createdAt: room.createdAt
                 };
             });
+    }
+
+    // --- The public card ------------------------------------------------------------------
+
+    async fetchCardMessage(guild, doc) {
+        if (!doc?.messageId) return null;
+        const channel = guild.channels.cache.get(doc.channelId);
+        return channel?.messages.fetch(doc.messageId).catch(() => null) || null;
+    }
+
+    /** Post the card «Приватные комнаты» (in the same channel: edit it in place) */
+    async publishCard(guild, channelId, actor, source) {
+        if (!await this.fetchActor(guild, actor)) return { ok: false, code: 'forbidden' };
+        const channel = guild.channels.cache.get(String(channelId || ''));
+        if (!channel || !TEXT_TYPES.has(channel.type)) return { ok: false, code: 'channel_not_found' };
+        const perms = guild.members.me && channel.permissionsFor(guild.members.me);
+        if (![PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages].every(flag => perms?.has(flag))) {
+            return { ok: false, code: 'bot_cannot_channel' };
+        }
+        const old = await this.readDoc(guild.id, 'card');
+        const existing = old?.channelId === channel.id ? await this.fetchCardMessage(guild, old) : null;
+        let messageId;
+        if (existing) {
+            await existing.edit(buildRoomsCard());
+            messageId = existing.id;
+        } else {
+            if (old?.messageId) await guild.channels.cache.get(old.channelId)?.messages.delete(old.messageId).catch(() => {});
+            messageId = (await channel.send(buildRoomsCard())).id;
+        }
+        const doc = { id: 'card', guildId: guild.id, kind: 'card', channelId: channel.id, messageId, publishedBy: actor.id, publishedAt: new Date().toISOString() };
+        await this.writeDoc(doc);
+        await this.log(guild.id, 'room.card_published', actor, source, { channelId: channel.id });
+        return { ok: true, card: doc };
+    }
+
+    async describeCard(guild) {
+        const doc = await this.readDoc(guild.id, 'card');
+        if (!doc) return { channelId: null, channelName: null, messageUrl: null, state: 'none' };
+        const message = await this.fetchCardMessage(guild, doc);
+        return {
+            channelId: doc.channelId,
+            channelName: guild.channels.cache.get(doc.channelId)?.name || null,
+            messageUrl: message ? `https://discord.com/channels/${guild.id}/${doc.channelId}/${doc.messageId}` : null,
+            state: message ? 'published' : 'missing'
+        };
     }
 }
 

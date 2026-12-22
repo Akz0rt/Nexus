@@ -13,6 +13,7 @@ const modules = [
     require('./boosters'),
     require('./moderation'),
     require('./voice'),
+    require('./rooms'),
     require('./roles'),
     require('./messagelog'),
     require('./reports'),
