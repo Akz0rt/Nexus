@@ -388,6 +388,7 @@ async function wiring() {
     assert.ok(RaidService.activeRaid(guild.id), 'joins reach the detector');
     assert.ok(members[2].kicked, 'the young one that filled the wave is screened too');
     assert.ok(client.listenerCount(Events.GuildMemberAdd) >= 1);
+    assert.ok(client.listenerCount(Events.MessageCreate) >= 1, 'messages reach the antispam');
 }
 
 const tests = {

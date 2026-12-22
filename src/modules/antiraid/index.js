@@ -1,6 +1,7 @@
 const cron = require('node-cron');
 const { Events } = require('discord.js');
 const RaidService = require('./RaidService');
+const SpamGuard = require('./SpamGuard');
 
 /** A join: count it toward a wave, then keep young accounts out while a raid is on */
 async function handleJoin(member) {
@@ -26,6 +27,9 @@ module.exports = {
     register(client) {
         client.on(Events.GuildMemberAdd, member => {
             handleJoin(member).catch(error => console.error('Antiraid: join failed:', error.message || error));
+        });
+        client.on(Events.MessageCreate, message => {
+            SpamGuard.handle(message).catch(error => console.error('Antispam: message failed:', error.message || error));
         });
     },
 
