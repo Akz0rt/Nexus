@@ -4,6 +4,7 @@ const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
 const AuditLogService = require('../../services/AuditLogService');
 const { UNSAFE_RE } = require('../games/SuggestionService');
+const VoiceService = require('../voice/VoiceService');
 const { buildControlMessage } = require('./card');
 
 /**
@@ -332,8 +333,112 @@ class RoomService {
             await this.writeDoc(next);
             this.remember(next);
             await this.log(guild.id, 'room.joined', member, 'discord', { roomId: room.id, channelId: room.channelId });
+            await this.refreshControl(guild, next);
             return { ok: true, room: next, already: false };
         });
+    }
+
+    // --- Owner controls -------------------------------------------------------------
+
+    /** Store a changed room and keep the cache in step */
+    async commit(room) {
+        await this.writeDoc(room);
+        this.remember(room);
+        return room;
+    }
+
+    /** Redraw the card in the room's chat (code, owner, count); a lost card is not an error */
+    async refreshControl(guild, room) {
+        if (!room.controlMessageId) return;
+        const channel = guild.channels.cache.get(room.channelId);
+        const message = await channel?.messages.fetch(room.controlMessageId).catch(() => null);
+        await message?.edit(buildControlMessage(guild, room)).catch(error =>
+            console.error('Rooms: control card refresh failed:', error.message || error));
+    }
+
+    /** Run change(room) under the room's lock for its owner; null from change = no write */
+    ownerAction(guild, roomId, member, change) {
+        return this.serial(`room:${roomId}`, async () => {
+            const room = this.roomsOf(guild.id).get(roomId);
+            if (!room) return { ok: false, code: 'room_not_found' };
+            if (room.ownerId !== member.id) return { ok: false, code: 'not_owner' };
+            return change(room);
+        });
+    }
+
+    changeCode(guild, roomId, member) {
+        return this.ownerAction(guild, roomId, member, async room => {
+            const next = await this.commit({ ...room, code: this.generateCode(this.takenCodes(guild.id)) });
+            await this.log(guild.id, 'room.code_changed', member, 'discord', { roomId: room.id, channelId: room.channelId });
+            await this.refreshControl(guild, next);
+            return { ok: true, room: next };
+        });
+    }
+
+    /** Take a person's access away, drop them from the call and re-code so they can't come back */
+    kick(guild, roomId, member, targetId) {
+        return this.ownerAction(guild, roomId, member, async room => {
+            if (targetId === member.id) return { ok: false, code: 'cannot_kick_self' };
+            if (!room.memberIds.includes(targetId)) return { ok: false, code: 'not_in_room' };
+            const channel = guild.channels.cache.get(room.channelId);
+            await channel?.permissionOverwrites.delete(targetId, 'Убран из приватной комнаты').catch(error =>
+                console.error('Rooms: removing access failed:', error.message || error));
+            const target = guild.members.cache.get(targetId);
+            if (target?.voice?.channelId === room.channelId) {
+                await target.voice.disconnect('Убран из приватной комнаты').catch(() => {});
+            }
+            const next = await this.commit({
+                ...room,
+                memberIds: room.memberIds.filter(id => id !== targetId),
+                code: this.generateCode(this.takenCodes(guild.id))
+            });
+            await this.log(guild.id, 'room.kicked', member, 'discord', { roomId: room.id, channelId: room.channelId, targetId });
+            await this.refreshControl(guild, next);
+            return { ok: true, room: next };
+        });
+    }
+
+    // --- Who is inside ------------------------------------------------------------------
+
+    /** The person inside the longest takes over; those with access come before anyone else */
+    pickOwner(guild, room) {
+        const inside = humansIn(guild.channels.cache.get(room.channelId));
+        const withAccess = inside.filter(member => room.memberIds.includes(member.id));
+        const candidates = withAccess.length ? withAccess : inside;
+        if (!candidates.length) return null;
+        const since = member => {
+            const at = VoiceService.inChannelSince(guild.id, member.id);
+            return at ? Date.parse(at) : Infinity;
+        };
+        const order = member => {
+            const index = room.memberIds.indexOf(member.id);
+            return index === -1 ? Infinity : index;
+        };
+        return [...candidates].sort((a, b) => since(a) - since(b) || order(a) - order(b))[0].id;
+    }
+
+    /** Someone entered or left a voice channel: update the rooms it touched */
+    async onVoiceState(guild, oldChannelId, newChannelId, userId, now = Date.now()) {
+        if (!this.loaded.has(guild.id)) return;
+        const touched = [oldChannelId, newChannelId]
+            .filter((id, index, all) => id && all.indexOf(id) === index)
+            .map(id => this.roomByChannel(guild.id, id))
+            .filter(Boolean);
+        for (const found of touched) {
+            await this.serial(`room:${found.id}`, async () => {
+                const room = this.roomsOf(guild.id).get(found.id);
+                if (!room) return;
+                const inside = humansIn(guild.channels.cache.get(room.channelId));
+                let { emptySince, ownerId } = room;
+                if (inside.length) emptySince = null;
+                else if (!emptySince) emptySince = new Date(now).toISOString();
+                const ownerLeft = room.ownerId === userId && room.channelId === oldChannelId && !inside.some(m => m.id === userId);
+                if (ownerLeft && inside.length) ownerId = this.pickOwner(guild, room) || ownerId;
+                if (emptySince === room.emptySince && ownerId === room.ownerId) return;
+                const next = await this.commit({ ...room, emptySince, ownerId });
+                if (ownerId !== room.ownerId) await this.refreshControl(guild, next);
+            });
+        }
     }
 }
 

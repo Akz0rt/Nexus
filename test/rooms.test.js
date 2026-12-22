@@ -9,6 +9,7 @@ const AuditLogService = require('../src/services/AuditLogService');
 const logs = [];
 AuditLogService.log = async entry => { logs.push(entry); return entry; };
 const RoomService = require('../src/modules/rooms/RoomService');
+const VoiceService = require('../src/modules/voice/VoiceService');
 const { makeGuild, makeChannel, makeMember } = require('./fake-voice-guild');
 
 // ---- in-memory storage ----
@@ -268,7 +269,108 @@ async function settings() {
     assert.ok(logs.some(entry => entry.action === 'room.settings_updated'));
 }
 
-const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings };
+// ---- people walking in and out of a room (as Discord + the voice module see it) ----
+function enter(guild, member, channelId, at) {
+    if (member.voice.channelId) guild.channels.cache.get(member.voice.channelId)?.members.delete(member.id);
+    member.voice.channelId = channelId;
+    guild.channels.cache.get(channelId).members.set(member.id, member);
+    VoiceService.noteChannel(guild.id, member.id, channelId, at);
+}
+
+function leave(guild, member) {
+    guild.channels.cache.get(member.voice.channelId)?.members.delete(member.id);
+    member.voice.channelId = null;
+    VoiceService.noteChannel(guild.id, member.id, null);
+}
+
+async function roomWithFriends() {
+    reset();
+    const ctx = setup();
+    await enable(ctx.guild);
+    const { room } = await RoomService.create(ctx.guild, ctx.creator, {});
+    await RoomService.join(ctx.guild, ctx.friend, room.code, T0);
+    await RoomService.join(ctx.guild, ctx.second, room.code, T0);
+    return { ...ctx, room, channel: ctx.guild.channels.cache.get(room.channelId) };
+}
+
+const current = (guild, room) => RoomService.roomsOf(guild.id).get(room.id);
+
+async function changeCode() {
+    const { guild, creator, stranger, room, channel } = await roomWithFriends();
+    const editsBefore = channel.sent[0].edits.length;
+    const result = await RoomService.changeCode(guild, room.id, creator);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.notStrictEqual(result.room.code, room.code);
+    assert.strictEqual((await RoomService.join(guild, stranger, room.code, T0)).code, 'bad_code', 'the old code no longer works');
+    assert.ok((await RoomService.join(guild, stranger, result.room.code, T0)).ok, 'the new one does');
+    assert.ok(logs.some(entry => entry.action === 'room.code_changed'));
+    assert.ok(channel.sent[0].edits.length > editsBefore, 'the control card shows the new code');
+    assert.match(JSON.stringify(channel.sent[0].payload.components[0].toJSON()), new RegExp(current(guild, room).code));
+    assert.strictEqual((await RoomService.changeCode(guild, 'nope', creator)).code, 'room_not_found');
+}
+
+async function notOwner() {
+    const { guild, friend, room } = await roomWithFriends();
+    const before = structuredClone(current(guild, room));
+    assert.strictEqual((await RoomService.changeCode(guild, room.id, friend)).code, 'not_owner');
+    assert.strictEqual((await RoomService.kick(guild, room.id, friend, SECOND)).code, 'not_owner');
+    assert.deepStrictEqual(current(guild, room), before, 'nothing changed');
+}
+
+async function kickRecodes() {
+    const { guild, creator, friend, room, channel } = await roomWithFriends();
+    enter(guild, friend, channel.id, T0);
+    const result = await RoomService.kick(guild, room.id, creator, FRIEND);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.ok(!result.room.memberIds.includes(FRIEND));
+    assert.ok(!channel.permissionOverwrites.cache.has(FRIEND), 'access taken away');
+    assert.strictEqual(friend.voice.channelId, null, 'disconnected');
+    assert.notStrictEqual(result.room.code, room.code, 're-coded');
+    assert.strictEqual((await RoomService.join(guild, friend, room.code, T0)).code, 'bad_code', 'the old code does not bring them back');
+    assert.ok(logs.some(entry => entry.action === 'room.kicked' && entry.details.targetId === FRIEND));
+    assert.strictEqual((await RoomService.kick(guild, room.id, creator, STRANGER)).code, 'not_in_room');
+    assert.strictEqual((await RoomService.kick(guild, room.id, creator, CREATOR)).code, 'cannot_kick_self');
+}
+
+async function handOver() {
+    const { guild, creator, friend, second, room, channel } = await roomWithFriends();
+    enter(guild, creator, channel.id, T0);
+    await RoomService.onVoiceState(guild, null, channel.id, CREATOR, T0);
+    enter(guild, second, channel.id, T0 + 60_000); // Second has been inside longer than Friend
+    await RoomService.onVoiceState(guild, null, channel.id, SECOND, T0 + 60_000);
+    enter(guild, friend, channel.id, T0 + 120_000);
+    await RoomService.onVoiceState(guild, null, channel.id, FRIEND, T0 + 120_000);
+    const editsBefore = channel.sent[0].edits.length;
+
+    leave(guild, creator);
+    await RoomService.onVoiceState(guild, channel.id, null, CREATOR, T0 + 180_000);
+    assert.strictEqual(current(guild, room).ownerId, SECOND, 'the one inside the longest');
+    assert.ok(channel.sent[0].edits.length > editsBefore, 'card shows the new owner');
+    assert.ok((await RoomService.changeCode(guild, room.id, second)).ok, 'the new owner can act');
+
+    enter(guild, creator, channel.id, T0 + 240_000);
+    await RoomService.onVoiceState(guild, null, channel.id, CREATOR, T0 + 240_000);
+    assert.strictEqual(current(guild, room).ownerId, SECOND, 'stays with the new owner');
+    assert.strictEqual(current(guild, room).createdBy, CREATOR);
+}
+
+async function emptySince() {
+    const { guild, friend, room, channel } = await roomWithFriends();
+    enter(guild, friend, channel.id, T0);
+    await RoomService.onVoiceState(guild, null, channel.id, FRIEND, T0);
+    assert.strictEqual(current(guild, room).emptySince, null);
+    leave(guild, friend);
+    await RoomService.onVoiceState(guild, channel.id, null, FRIEND, T0 + 30_000);
+    assert.strictEqual(current(guild, room).emptySince, new Date(T0 + 30_000).toISOString());
+    assert.strictEqual(docs.get(key(guild.id, room.id)).emptySince, new Date(T0 + 30_000).toISOString(), 'stored for a restart');
+    // A bot alone does not count as someone inside
+    const music = makeMember(guild, '200000000000000077', { bot: true });
+    enter(guild, music, channel.id, T0 + 40_000);
+    await RoomService.onVoiceState(guild, null, channel.id, music.id, T0 + 40_000);
+    assert.strictEqual(current(guild, room).emptySince, new Date(T0 + 30_000).toISOString());
+}
+
+const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince };
 
 if (require.main === module) {
     (async () => {
