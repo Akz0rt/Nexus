@@ -199,10 +199,11 @@ class RoomService {
 
     // --- Codes ----------------------------------------------------------------------
 
-    generateCode(taken, random = Math.random) {
+    /** A code nobody else's open room has; pick(n) → 0..n-1 from the crypto generator (Math.random is predictable) */
+    generateCode(taken, pick = n => crypto.randomInt(n)) {
         for (;;) {
             let code = '';
-            for (let i = 0; i < CODE_LENGTH; i++) code += ALPHABET[Math.floor(random() * ALPHABET.length)];
+            for (let i = 0; i < CODE_LENGTH; i++) code += ALPHABET[pick(ALPHABET.length)];
             if (!taken.has(code)) return code;
         }
     }

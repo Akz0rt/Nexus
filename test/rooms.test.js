@@ -250,9 +250,19 @@ async function cache() {
 async function codes() {
     const taken = new Set(['AAAAAA']);
     let calls = 0;
-    const code = RoomService.generateCode(taken, () => (calls++ < 6 ? 0 : 0.5));
+    const code = RoomService.generateCode(taken, n => (calls++ < 6 ? 0 : Math.floor(n / 2)));
     assert.notStrictEqual(code, 'AAAAAA', 'a taken code is not reused');
     assert.match(code, /^[A-HJ-NP-Z2-9]{6}$/);
+
+    // Codes come from the crypto generator, not Math.random (whose output can be predicted)
+    const original = Math.random;
+    Math.random = () => 0;
+    try {
+        const seen = new Set(Array.from({ length: 20 }, () => RoomService.generateCode(new Set())));
+        assert.ok(seen.size > 1, 'Math.random does not decide the code');
+    } finally {
+        Math.random = original;
+    }
 }
 
 async function settings() {
