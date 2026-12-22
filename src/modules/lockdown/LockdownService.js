@@ -51,8 +51,9 @@ class LockdownService {
         }
     }
 
-    async enable(guild, actor, source) {
-        if (!(await this.authorize(guild, actor))) return { ok: false, code: 'forbidden' };
+    /** @param {{ system?: boolean }} options system — the bot itself (Antiraid): no admin check */
+    async enable(guild, actor, source, { system = false } = {}) {
+        if (!system && !(await this.authorize(guild, actor))) return { ok: false, code: 'forbidden' };
         if (!guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild)) return { ok: false, code: 'bot_missing_manage_guild' };
 
         return this.withLock(guild.id, async () => {
@@ -106,8 +107,8 @@ class LockdownService {
         });
     }
 
-    async disable(guild, actor, source) {
-        if (!(await this.authorize(guild, actor))) return { ok: false, code: 'forbidden' };
+    async disable(guild, actor, source, { system = false } = {}) {
+        if (!system && !(await this.authorize(guild, actor))) return { ok: false, code: 'forbidden' };
 
         return this.withLock(guild.id, async () => {
             const settings = await GuildSettingsService.get(guild.id);

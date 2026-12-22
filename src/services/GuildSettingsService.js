@@ -27,6 +27,23 @@ const ENV_DEFAULTS = {
 const CLEARABLE = new Set(['birthdayCongratsChannelId', 'birthdayAnnounceChannelId', 'aiChannelId']);
 const DEFAULT_CHECK_TIME = '00:00';
 
+const int = (value, fallback) => (Number.isInteger(value) ? value : fallback);
+
+/** Antiraid settings with every default filled in */
+function resolveAntiraid(raw) {
+    const value = raw || {};
+    return {
+        enabled: value.enabled === true,
+        joins: int(value.joins, 10),
+        windowSeconds: int(value.windowSeconds, 60),
+        autoLockdown: value.autoLockdown !== false,
+        autoUnlockMinutes: int(value.autoUnlockMinutes, 0),
+        alertChannelId: value.alertChannelId || null,
+        youngKick: { enabled: value.youngKick?.enabled === true, days: int(value.youngKick?.days, 7) },
+        spam: { enabled: value.spam?.enabled !== false, timeoutMinutes: int(value.spam?.timeoutMinutes, 10) }
+    };
+}
+
 /** True for an IANA zone this Node knows («Europe/Moscow»), false for anything else */
 function isValidTimezone(zone) {
     if (!zone || typeof zone !== 'string') return false;
@@ -156,6 +173,9 @@ class GuildSettingsService {
             slowmodeSeconds: Number.isInteger(lockdown.slowmodeSeconds) ? lockdown.slowmodeSeconds : DEFAULT_SLOWMODE_SECONDS
         };
         result.lockdownState = doc?.lockdownState || null;
+
+        // Antiraid: off until turned on in the app; a wave of joins closes the server
+        result.antiraid = resolveAntiraid(doc?.antiraid);
 
         // Economy: off until turned on in the app (so it never runs alongside the old economy bot),
         // the channel for level-up announcements and the roles given at levels

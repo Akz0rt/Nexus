@@ -9,6 +9,7 @@ const modules = [
     require('./ai'),
     require('./activity'),
     require('./invites'),
+    require('./antiraid'),
     require('./verification'),
     require('./boosters'),
     require('./moderation'),

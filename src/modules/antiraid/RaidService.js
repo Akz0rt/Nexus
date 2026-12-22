@@ -1,0 +1,272 @@
+const crypto = require('node:crypto');
+const { CosmosClient } = require('@azure/cosmos');
+const config = require('../../config');
+const GuildSettingsService = require('../../services/GuildSettingsService');
+const AuditLogService = require('../../services/AuditLogService');
+const LockdownService = require('../lockdown/LockdownService');
+
+/**
+ * Antiraid: a wave of joins (N people in M seconds) is a raid. The bot closes the server with
+ * the usual Lockdown, keeps collecting the wave while it lasts (so it can be removed in one go)
+ * and calls the raid over after QUIET_MINUTES without joins. Lockdown stays until a person
+ * lifts it, or — if the server asked for it — until autoUnlockMinutes after the end.
+ * Raids live in `raids` (partition /guildId, 30 days); the open one is also kept in memory.
+ */
+const CONTAINER = 'raids';
+const RAID_TTL_SECONDS = 30 * 24 * 60 * 60;
+const QUIET_MINUTES = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SYSTEM_ACTOR = { id: 'antiraid', tag: 'Антирейд' };
+
+function plural(n, one, few, many) {
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) return one;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+    return many;
+}
+
+class RaidService {
+    constructor() {
+        this.client = null;
+        this.container = null;
+        this.initialized = false;
+        this.QUIET_MINUTES = QUIET_MINUTES;
+        this.SYSTEM_ACTOR = SYSTEM_ACTOR;
+        this.reset();
+    }
+
+    /** Forget everything in memory (a restart; tests) */
+    reset() {
+        this.windows = new Map(); // guildId -> [{ userId, at }]
+        this.raids = new Map(); // guildId -> raids, newest first
+        this.loading = new Map(); // guildId -> the load in flight
+        this.queues = new Map();
+    }
+
+    // --- Storage (tests replace these) --------------------------------------------
+
+    async initialize() {
+        if (this.initialized) return;
+        this.client = new CosmosClient({ endpoint: config.cosmosEndpoint, key: config.cosmosKey });
+        const database = this.client.database(config.cosmosDbName);
+        await database.containers.createIfNotExists({ id: CONTAINER, partitionKey: { paths: ['/guildId'] }, defaultTtl: RAID_TTL_SECONDS });
+        this.container = database.container(CONTAINER);
+        this.initialized = true;
+    }
+
+    async writeDoc(doc) {
+        await this.initialize();
+        const clean = { ...doc };
+        for (const field of ['_rid', '_self', '_etag', '_attachments', '_ts']) delete clean[field];
+        await this.container.items.upsert(clean);
+        return doc;
+    }
+
+    /** Raids of this server still in storage (30 days), any order */
+    async queryRecent(guildId) {
+        await this.initialize();
+        const { resources } = await this.container.items.query({
+            query: 'SELECT * FROM c WHERE c.guildId = @guildId',
+            parameters: [{ name: '@guildId', value: guildId }]
+        }, { partitionKey: guildId }).fetchAll();
+        return resources;
+    }
+
+    // --- Memory -----------------------------------------------------------------------
+
+    serial(key, task) {
+        const run = (this.queues.get(key) || Promise.resolve()).then(task, task);
+        const tail = run.catch(() => {});
+        this.queues.set(key, tail);
+        tail.then(() => { if (this.queues.get(key) === tail) this.queues.delete(key); });
+        return run;
+    }
+
+    async ensureLoaded(guildId) {
+        if (this.raids.has(guildId)) return;
+        if (!this.loading.has(guildId)) {
+            const run = (async () => {
+                const list = await this.queryRecent(guildId);
+                list.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+                this.raids.set(guildId, list);
+            })().finally(() => this.loading.delete(guildId));
+            this.loading.set(guildId, run);
+        }
+        await this.loading.get(guildId);
+    }
+
+    raidsOf(guildId) {
+        return this.raids.get(guildId) || [];
+    }
+
+    activeRaid(guildId) {
+        return this.raidsOf(guildId).find(raid => !raid.endedAt) || null;
+    }
+
+    /** The raid wave this person came in with (if loaded), or null */
+    raidOf(guildId, userId) {
+        return this.raidsOf(guildId).find(raid => raid.memberIds.includes(userId)) || null;
+    }
+
+    /** Raids of a server, newest first (loads them) */
+    async listRaids(guildId) {
+        await this.ensureLoaded(guildId);
+        return this.raidsOf(guildId);
+    }
+
+    async commit(raid) {
+        await this.writeDoc(raid);
+        const list = this.raidsOf(raid.guildId).filter(other => other.id !== raid.id);
+        list.push(raid);
+        list.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+        this.raids.set(raid.guildId, list);
+        return raid;
+    }
+
+    async log(guildId, action, details, targetIds = []) {
+        await AuditLogService.log({
+            guildId, action, actorId: SYSTEM_ACTOR.id, actorTag: SYSTEM_ACTOR.tag, source: 'auto', targetIds, details
+        });
+    }
+
+    // --- Joins --------------------------------------------------------------------------
+
+    /**
+     * Someone joined. Counts them in the window, starts a raid when the window is full,
+     * adds them to the raid that is going on.
+     * @returns {{ raid: object|null, triggered: boolean }}
+     */
+    async onJoin(guild, member, now = Date.now()) {
+        if (member.user?.bot) return { raid: null, triggered: false };
+        const { antiraid } = await GuildSettingsService.get(guild.id);
+        if (!antiraid.enabled) return { raid: null, triggered: false };
+        await this.ensureLoaded(guild.id);
+
+        return this.serial(`guild:${guild.id}`, async () => {
+            const at = new Date(now).toISOString();
+            const active = this.activeRaid(guild.id);
+            if (active) {
+                const memberIds = active.memberIds.includes(member.id) ? active.memberIds : [...active.memberIds, member.id];
+                return { raid: await this.commit({ ...active, memberIds, lastJoinAt: at }), triggered: false };
+            }
+
+            const windowMs = antiraid.windowSeconds * 1000;
+            // One entry per person: someone re-joining over and over is not a wave
+            const window = (this.windows.get(guild.id) || [])
+                .filter(entry => now - entry.at < windowMs && entry.userId !== member.id);
+            window.push({ userId: member.id, at: now });
+            if (window.length < antiraid.joins) {
+                this.windows.set(guild.id, window);
+                return { raid: null, triggered: false };
+            }
+            this.windows.delete(guild.id);
+            return { raid: await this.start(guild, antiraid, window, at), triggered: true };
+        });
+    }
+
+    async start(guild, antiraid, window, at) {
+        const settings = await GuildSettingsService.get(guild.id);
+        let lockdownByUs = false;
+        // A Lockdown somebody already turned on stays theirs: we neither take it over nor lift it
+        if (antiraid.autoLockdown && !settings.lockdownState?.active) {
+            try {
+                const result = await LockdownService.enable(guild, SYSTEM_ACTOR, 'auto', { system: true });
+                lockdownByUs = result.ok;
+                if (!result.ok) console.error(`Antiraid: Lockdown not turned on in ${guild.id}: ${result.code}`);
+            } catch (error) {
+                console.error(`Antiraid: Lockdown failed in ${guild.id}:`, error.message || error);
+            }
+        }
+        const raid = await this.commit({
+            id: crypto.randomUUID(),
+            guildId: guild.id,
+            startedAt: new Date(window[0].at).toISOString(),
+            detectedAt: at,
+            lastJoinAt: at,
+            endedAt: null,
+            memberIds: window.map(entry => entry.userId),
+            joins: antiraid.joins,
+            windowSeconds: antiraid.windowSeconds,
+            lockdownByUs,
+            unlockedAt: null
+        });
+        await this.log(guild.id, 'antiraid.raid_detected', {
+            raidId: raid.id, joins: window.length, windowSeconds: antiraid.windowSeconds, lockdown: lockdownByUs
+        });
+        await this.alert(guild, antiraid, raid, window.length, lockdownByUs);
+        return raid;
+    }
+
+    /** A line in the moderators' channel, if one is chosen; never fails the raid */
+    async alert(guild, antiraid, raid, count, lockdown) {
+        if (!antiraid.alertChannelId) return;
+        const channel = guild.channels.cache.get(antiraid.alertChannelId);
+        if (!channel?.send) return;
+        const content = [
+            `🚨 **Похоже на рейд:** ${count} ${plural(count, 'вход', 'входа', 'входов')} за ${antiraid.windowSeconds} с.`,
+            lockdown
+                ? 'Сервер закрыт (Lockdown): инвайты на паузе, в стартовых каналах slowmode. Снять — кнопкой «Lockdown» в приложении.'
+                : 'Lockdown не включён — закройте сервер кнопкой «Lockdown» в приложении, если нужно.',
+            'Убрать всю волну — в приложении: Настройки → Антирейд.'
+        ].join('\n');
+        try {
+            await channel.send({ content, allowedMentions: { parse: [] } });
+        } catch (error) {
+            console.error(`Antiraid: alert not sent in ${guild.id}:`, error.message || error);
+        }
+    }
+
+    /** During a raid, an account younger than youngKick.days is asked to come later and kicked */
+    async screenYoung(guild, member, raid, now = Date.now()) {
+        if (!raid || member.user?.bot) return 'skipped';
+        const { antiraid } = await GuildSettingsService.get(guild.id);
+        if (!antiraid.enabled || !antiraid.youngKick.enabled) return 'skipped';
+        const ageMs = now - member.user.createdTimestamp;
+        if (!(ageMs < antiraid.youngKick.days * DAY_MS)) return 'skipped';
+        await member.send(`Сервер «${guild.name}» временно закрыт для новых участников. Попробуйте зайти позже.`).catch(() => {});
+        try {
+            await member.kick('Антирейд: новый аккаунт во время рейда');
+        } catch (error) {
+            console.error(`Antiraid: young account not kicked in ${guild.id}:`, error.message || error);
+            return 'failed';
+        }
+        await this.log(guild.id, 'antiraid.young_kicked', { raidId: raid.id, ageDays: Math.floor(ageMs / DAY_MS) }, [member.id]);
+        return 'kicked';
+    }
+
+    // --- Every minute -------------------------------------------------------------------
+
+    /** Ends a raid after the quiet minutes; lifts our own Lockdown when the server asked for it */
+    async tick(guild, now = Date.now()) {
+        if (guild.available === false) return;
+        const { antiraid } = await GuildSettingsService.get(guild.id);
+        await this.ensureLoaded(guild.id);
+        await this.serial(`guild:${guild.id}`, async () => {
+            const active = this.activeRaid(guild.id);
+            if (active && now - Date.parse(active.lastJoinAt) >= QUIET_MINUTES * 60_000) {
+                await this.commit({ ...active, endedAt: new Date(now).toISOString() });
+                await this.log(guild.id, 'antiraid.raid_ended', { raidId: active.id, members: active.memberIds.length });
+            }
+            if (!antiraid.enabled || antiraid.autoUnlockMinutes <= 0) return;
+            const last = this.raidsOf(guild.id)[0];
+            if (!last?.endedAt || !last.lockdownByUs || last.unlockedAt) return;
+            if (now - Date.parse(last.endedAt) < antiraid.autoUnlockMinutes * 60_000) return;
+            const settings = await GuildSettingsService.get(guild.id);
+            const state = settings.lockdownState;
+            // Only the Lockdown this raid turned on: one a person turned on later is theirs
+            const ours = state?.active && state.actorId === SYSTEM_ACTOR.id;
+            if (ours) {
+                const result = await LockdownService.disable(guild, SYSTEM_ACTOR, 'auto', { system: true });
+                if (!result.ok) {
+                    console.error(`Antiraid: Lockdown not lifted in ${guild.id}: ${result.code}`);
+                    return;
+                }
+            }
+            await this.commit({ ...last, unlockedAt: new Date(now).toISOString() });
+        });
+    }
+}
+
+module.exports = new RaidService();
+module.exports.SYSTEM_ACTOR = SYSTEM_ACTOR;
