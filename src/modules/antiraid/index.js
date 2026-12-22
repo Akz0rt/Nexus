@@ -6,8 +6,13 @@ const SpamGuard = require('./SpamGuard');
 /** A join: count it toward a wave, then keep young accounts out while a raid is on */
 async function handleJoin(member) {
     const guild = member.guild;
-    const { raid } = await RaidService.onJoin(guild, member);
-    if (raid) await RaidService.screenYoung(guild, member, raid);
+    const { raid, triggered } = await RaidService.onJoin(guild, member);
+    if (!raid) return;
+    // The raid just started: the young ones among those already in came before anyone knew
+    const people = triggered
+        ? raid.memberIds.map(id => (id === member.id ? member : guild.members.cache.get(id))).filter(Boolean)
+        : [member];
+    for (const person of people) await RaidService.screenYoung(guild, person, raid);
 }
 
 async function tickAll(client) {
@@ -30,6 +35,9 @@ module.exports = {
         });
         client.on(Events.MessageCreate, message => {
             SpamGuard.handle(message).catch(error => console.error('Antispam: message failed:', error.message || error));
+        });
+        client.on(Events.MessageUpdate, (oldMessage, newMessage) => {
+            SpamGuard.handleEdit(oldMessage, newMessage).catch(error => console.error('Antispam: edit failed:', error.message || error));
         });
     },
 

@@ -54,6 +54,23 @@ async function run() {
     GuildSettingsService.cache.clear();
     assert.strictEqual((await GuildSettingsService.get('g-default')).modules.verification, false);
 
+    // A failed read (not «no such doc») keeps the last known settings and never wipes them on write
+    GuildSettingsService.cache.clear();
+    docs['g-safe'] = { guildId: 'g-safe', antiraid: { enabled: true } };
+    assert.strictEqual((await GuildSettingsService.get('g-safe')).antiraid.enabled, true);
+    GuildSettingsService.cache.get('g-safe').at = 0; // expired
+    const readDoc = GuildSettingsService.readDoc;
+    GuildSettingsService.readDoc = async () => { throw Object.assign(new Error('Service Unavailable'), { code: 503 }); };
+    assert.strictEqual((await GuildSettingsService.get('g-safe')).antiraid.enabled, true, 'stale settings beat defaults');
+    assert.strictEqual((await GuildSettingsService.get('g-never')).antiraid.enabled, false, 'nothing known: defaults');
+    assert.ok(!GuildSettingsService.cache.has('g-never'), 'the fallback is not cached');
+    let wrote = false;
+    GuildSettingsService.initialize = async () => {};
+    GuildSettingsService.container = { items: { upsert: async () => { wrote = true; } } };
+    await assert.rejects(() => GuildSettingsService.update('g-safe', { lockdownState: { active: true } }));
+    assert.strictEqual(wrote, false, 'no write over settings we could not read');
+    GuildSettingsService.readDoc = readDoc;
+
     console.log('PASS: guild settings resolution');
 }
 

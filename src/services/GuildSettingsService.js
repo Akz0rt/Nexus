@@ -96,7 +96,8 @@ class GuildSettingsService {
         this.initialized = true;
     }
 
-    // Raw guild document from Cosmos (null if absent or DB unavailable)
+    // Raw guild document from Cosmos: null if there is none; a failed read throws
+    // (so nobody mistakes «the database is down» for «nothing configured»)
     async readDoc(guildId) {
         try {
             await this.initialize();
@@ -105,7 +106,7 @@ class GuildSettingsService {
         } catch (error) {
             if (error.code === 404) return null;
             console.error(`GuildSettingsService.readDoc(${guildId}) error:`, error.message || error);
-            return null;
+            throw error;
         }
     }
 
@@ -211,7 +212,14 @@ class GuildSettingsService {
         const cached = this.cache.get(guildId);
         if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
 
-        const doc = await this.readDoc(guildId);
+        let doc;
+        try {
+            doc = await this.readDoc(guildId);
+        } catch {
+            // The last known settings beat defaults (Antiraid must not switch itself off);
+            // with nothing known, defaults — not cached, so the next call reads again
+            return cached ? cached.value : this.resolve(guildId, null);
+        }
         const legacy = !doc?.banner && this.isDefaultGuild(guildId) ? await this.readLegacy() : null;
         const value = this.resolve(guildId, doc, legacy);
         this.cache.set(guildId, { at: Date.now(), value });
@@ -221,6 +229,7 @@ class GuildSettingsService {
     async update(guildId, patch) {
         await this.initialize();
 
+        // A failed read throws here: never write a patch over settings we could not read
         const existing = (await this.readDoc(guildId)) || {};
         const updated = { ...existing, ...patch, id: guildId, guildId };
         for (const field of ['_rid', '_self', '_etag', '_attachments', '_ts']) delete updated[field];

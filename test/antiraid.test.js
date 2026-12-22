@@ -229,11 +229,61 @@ async function noRelockAfterManualOff() {
     reset();
     const guild = setup();
     await joinMany(guild, 10, T0);
-    await GuildSettingsService.update(guild.id, { lockdownState: { active: false } });
+    const offAt = T0 + 20_000;
+    await GuildSettingsService.update(guild.id, { lockdownState: { active: false, endedAt: new Date(offAt).toISOString(), endedBy: 'admin' } });
     guild.features = ['COMMUNITY'];
-    await joinMany(guild, 10, T0 + 60_000);
-    assert.strictEqual(settingsOf(guild).lockdownState.active, false, 'the moderators chose to open it: no instant re-lock');
+    await joinMany(guild, 10, offAt + 60_000);
+    assert.strictEqual(settingsOf(guild).lockdownState.active, false, 'the moderators chose to open it: no re-lock right away');
     assert.strictEqual(RaidService.activeRaid(guild.id).memberIds.length, 20, 'the wave is still collected');
+    // A fresh full wave well after the manual unlock closes it again
+    await joinMany(guild, 10, offAt + 11 * 60_000);
+    assert.strictEqual(settingsOf(guild).lockdownState.active, true, 'a new wave later re-locks');
+    assert.strictEqual(settingsOf(guild).lockdownState.actorId, 'antiraid');
+    assert.strictEqual(RaidService.activeRaid(guild.id).lockdownByUs, true);
+}
+
+async function retryFailedLockdown() {
+    reset();
+    const guild = setup();
+    guild.members.me.permissions = { has: () => false }; // no Manage Server yet
+    await joinMany(guild, 10, T0);
+    assert.strictEqual(RaidService.activeRaid(guild.id).lockdownByUs, false);
+    guild.members.me.permissions = { has: () => true };
+    await joinMany(guild, 10, T0 + 30_000);
+    assert.strictEqual(settingsOf(guild).lockdownState?.active, true, 'the next full wave tries again');
+}
+
+async function storageDownStillActs() {
+    reset();
+    const guild = setup({ antiraid: { youngKick: { enabled: true, days: 7 } } });
+    const write = RaidService.writeDoc;
+    RaidService.writeDoc = async () => { throw new Error('Cosmos down'); };
+    try {
+        const members = [];
+        for (let i = 0; i < 10; i++) members.push(newcomer(guild, { ageDays: i === 9 ? 1 : 365 }));
+        let last;
+        for (const [i, member] of members.entries()) last = await RaidService.onJoin(guild, member, T0 + i * 1000);
+        assert.strictEqual(last.triggered, true);
+        assert.ok(last.raid, 'the raid is known even if it could not be stored');
+        assert.strictEqual(settingsOf(guild).lockdownState.active, true);
+        assert.ok(RaidService.activeRaid(guild.id));
+    } finally {
+        RaidService.writeDoc = write;
+    }
+}
+
+async function wholeWaveScreened() {
+    reset();
+    const antiraidModule = require('../src/modules/antiraid');
+    const guild = setup({ antiraid: { joins: 3, youngKick: { enabled: true, days: 7 } } });
+    const early = newcomer(guild, { ageDays: 1 }); // young, joined before anyone could tell it was a raid
+    const others = [newcomer(guild), newcomer(guild)];
+    for (const member of [early, ...others]) {
+        member.guild = guild;
+        await antiraidModule.handleJoin(member);
+    }
+    assert.ok(early.kicked, 'the young ones of the wave so far are screened when the raid starts');
+    assert.ok(others.every(member => !member.kicked));
 }
 
 async function newRaidAfterEnd() {
@@ -394,7 +444,7 @@ async function wiring() {
 const tests = {
     wiring, settingsDefaults, detectsWave, sameUserOnce, slowJoinsNoRaid, botsNotCounted, disabledDoesNothing, customThreshold,
     noAutoLockdown, humanLockdownKept, appendsDuringRaid, endsAfterQuiet, autoUnlock, noUnlockOfLaterHumanLockdown,
-    noRelockAfterManualOff, newRaidAfterEnd, alertChannel, restartKeepsRaid, isolation,
+    noRelockAfterManualOff, retryFailedLockdown, storageDownStillActs, wholeWaveScreened, newRaidAfterEnd, alertChannel, restartKeepsRaid, isolation,
     youngKickedDuringRaid, youngNotKickedWithoutRaid, youngKickOff, oldAccountStays, dmClosedStillKicks, kickFailsQuietly
 };
 

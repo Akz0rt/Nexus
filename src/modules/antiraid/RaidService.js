@@ -115,12 +115,17 @@ class RaidService {
         return this.raidsOf(guildId);
     }
 
+    /** Memory first, storage best effort: a database hiccup must not stop the reaction to a raid */
     async commit(raid) {
-        await this.writeDoc(raid);
         const list = this.raidsOf(raid.guildId).filter(other => other.id !== raid.id);
         list.push(raid);
         list.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
         this.raids.set(raid.guildId, list);
+        try {
+            await this.writeDoc(raid);
+        } catch (error) {
+            console.error(`Antiraid: raid not stored in ${raid.guildId}:`, error.message || error);
+        }
         return raid;
     }
 
@@ -145,39 +150,58 @@ class RaidService {
 
         return this.serial(`guild:${guild.id}`, async () => {
             const at = new Date(now).toISOString();
-            const active = this.activeRaid(guild.id);
-            if (active) {
-                const memberIds = active.memberIds.includes(member.id) ? active.memberIds : [...active.memberIds, member.id];
-                return { raid: await this.commit({ ...active, memberIds, lastJoinAt: at }), triggered: false };
-            }
-
             const windowMs = antiraid.windowSeconds * 1000;
             // One entry per person: someone re-joining over and over is not a wave
             const window = (this.windows.get(guild.id) || [])
                 .filter(entry => now - entry.at < windowMs && entry.userId !== member.id);
             window.push({ userId: member.id, at: now });
-            if (window.length < antiraid.joins) {
-                this.windows.set(guild.id, window);
-                return { raid: null, triggered: false };
+            const full = window.length >= antiraid.joins;
+            if (full) this.windows.delete(guild.id);
+            else this.windows.set(guild.id, window);
+
+            const active = this.activeRaid(guild.id);
+            if (active) {
+                const memberIds = active.memberIds.includes(member.id) ? active.memberIds : [...active.memberIds, member.id];
+                let raid = await this.commit({ ...active, memberIds, lastJoinAt: at });
+                // Still pouring in and the server is open (Lockdown failed, or was lifted a while ago): close it again
+                if (full) raid = await this.relock(guild, antiraid, raid, now);
+                return { raid, triggered: false };
             }
-            this.windows.delete(guild.id);
+            if (!full) return { raid: null, triggered: false };
             return { raid: await this.start(guild, antiraid, window, at), triggered: true };
         });
     }
 
+    /** Turn Lockdown on for a raid; false if it was not (already on, failed) */
+    async lock(guild) {
+        try {
+            const result = await LockdownService.enable(guild, SYSTEM_ACTOR, 'auto', { system: true });
+            if (!result.ok) console.error(`Antiraid: Lockdown not turned on in ${guild.id}: ${result.code}`);
+            return result.ok;
+        } catch (error) {
+            console.error(`Antiraid: Lockdown failed in ${guild.id}:`, error.message || error);
+            return false;
+        }
+    }
+
+    /**
+     * A fresh full wave during a raid while the server is open. A person who lifted Lockdown
+     * gets QUIET_MINUTES before we close it again (they may be letting people in on purpose).
+     */
+    async relock(guild, antiraid, raid, now) {
+        if (!antiraid.autoLockdown) return raid;
+        const { lockdownState: state } = await GuildSettingsService.get(guild.id);
+        if (state?.active) return raid;
+        const liftedByPerson = state?.endedAt && state.endedBy !== SYSTEM_ACTOR.id;
+        if (liftedByPerson && now - Date.parse(state.endedAt) < QUIET_MINUTES * 60_000) return raid;
+        if (!(await this.lock(guild))) return raid;
+        return this.commit({ ...raid, lockdownByUs: true, unlockedAt: null });
+    }
+
     async start(guild, antiraid, window, at) {
         const settings = await GuildSettingsService.get(guild.id);
-        let lockdownByUs = false;
         // A Lockdown somebody already turned on stays theirs: we neither take it over nor lift it
-        if (antiraid.autoLockdown && !settings.lockdownState?.active) {
-            try {
-                const result = await LockdownService.enable(guild, SYSTEM_ACTOR, 'auto', { system: true });
-                lockdownByUs = result.ok;
-                if (!result.ok) console.error(`Antiraid: Lockdown not turned on in ${guild.id}: ${result.code}`);
-            } catch (error) {
-                console.error(`Antiraid: Lockdown failed in ${guild.id}:`, error.message || error);
-            }
-        }
+        const lockdownByUs = antiraid.autoLockdown && !settings.lockdownState?.active ? await this.lock(guild) : false;
         const raid = await this.commit({
             id: crypto.randomUUID(),
             guildId: guild.id,

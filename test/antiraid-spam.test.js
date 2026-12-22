@@ -206,7 +206,41 @@ async function switchedOff() {
     assert.strictEqual(member.timeouts[0].ms, 60 * 60_000);
 }
 
+async function editedIntoSpam() {
+    reset();
+    const newbie = person('1', { unverified: true });
+    const msg = message(newbie, { content: 'привет всем' });
+    assert.strictEqual(await SpamGuard.handle(msg, T0), null);
+    const edited = { ...msg, content: 'а теперь discord.gg/abc', delete: msg.delete };
+    assert.strictEqual((await SpamGuard.handleEdit(msg, edited, T0 + 1000)).rule, 'invite', 'an edit gets the same check');
+    assert.ok(msg.deleted);
+    const same = { ...msg, content: 'а теперь discord.gg/abc' };
+    assert.strictEqual(await SpamGuard.handleEdit(same, same, T0 + 2000), null, 'no content change (embeds loaded): nothing');
+    const mentionsEdit = { ...message(person('2'), { users: 6 }), content: 'новый текст' };
+    assert.strictEqual((await SpamGuard.handleEdit({ content: 'старый текст' }, mentionsEdit, T0)).rule, 'mentions');
+}
+
+async function copiesAfterTrigger() {
+    reset();
+    const spammer = person('1', { moderatable: false }); // the timeout did not stop them
+    const text = 'рекламная рассылка по всем каналам';
+    for (const channelId of ['c1', 'c2', 'c3']) await SpamGuard.handle(message(spammer, { content: text, channelId }), T0);
+    const fourth = message(spammer, { content: text, channelId: 'c4' });
+    assert.strictEqual((await SpamGuard.handle(fourth, T0 + 2000)).rule, 'duplicate', 'later copies in the window go at once');
+    assert.ok(fourth.deleted);
+}
+
+async function disguisedInvites() {
+    for (const link of ['https://discord.com//invite/abc', 'discord%2Egg/abc', 'discord.gg\u200b/abc'.replace('\\u200b', '\u200b'), 'DISCORD.GG/abc', 'discord.com/invite/%61bc']) {
+        reset();
+        const newbie = person('1', { unverified: true });
+        const msg = message(newbie, { content: `заходи ${link}` });
+        assert.strictEqual((await SpamGuard.handle(msg, T0))?.rule, 'invite', link);
+    }
+}
+
 const tests = {
+    editedIntoSpam, copiesAfterTrigger, disguisedInvites,
     mentions5, everyoneCounts, duplicateThreeChannels, duplicateSameChannelIgnored, duplicateWindow, shortDuplicatesIgnored,
     otherAuthorsSeparate, inviteFromUnverified, inviteFromVerified, exempt, webhookAndDm, higherRoleSkipped, switchedOff
 };
