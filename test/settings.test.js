@@ -82,6 +82,20 @@ async function diagnostics() {
     assert.strictEqual(result.pingMs, 42);
     assert.strictEqual(result.dbMs, 7);
 
+    assert.ok(!result.checks.some(c => c.group === 'antiraid'), 'Antiraid off: nothing to check');
+    // Antiraid on: what it needs, with the gaps marked
+    doc = { ...doc, antiraid: { enabled: true, alertChannelId: '600000000000000099' } };
+    guild.members.me.permissions = { has: flag => ![PermissionFlagsBits.ManageMessages, PermissionFlagsBits.Administrator].includes(flag) };
+    const armed = await DiagnosticsService.run(guild, { database: async () => 7 });
+    const raidChecks = armed.checks.filter(c => c.group === 'antiraid');
+    assert.ok(raidChecks.some(c => c.label === 'Управлять сообщениями' && c.level === 'bad'), 'antispam needs Manage Messages');
+    assert.ok(raidChecks.some(c => c.label === 'Канал оповещений' && c.level === 'bad' && c.fix?.section === 'antiraid'), 'a deleted alert channel');
+    assert.ok(raidChecks.some(c => c.label === 'Выгонять участников' && c.level === 'ok'));
+    doc = { ...doc, antiraid: { enabled: true, alertChannelId: QUEUE } };
+    const fine = await DiagnosticsService.run(guild, { database: async () => 7 });
+    assert.ok(fine.checks.some(c => c.group === 'antiraid' && c.label === 'Бот пишет в #очередь' && c.level === 'ok'));
+    delete doc.antiraid;
+
     const down = await DiagnosticsService.run(guild, { database: async () => { throw new Error('timeout'); } });
     assert.strictEqual(down.checks.find(c => c.label === 'База данных').level, 'bad');
 }

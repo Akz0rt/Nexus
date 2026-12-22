@@ -51,16 +51,21 @@ makeMember(guild, VIEWER, { position: 10, perms: flag => flag === PermissionFlag
 // The wave: two still waiting, one already let in, one gone
 const waiting = ['300000000000000001', '300000000000000002'].map(id => makeMember(guild, id, { roleIds: [UNVERIFIED] }));
 const approved = makeMember(guild, '300000000000000003');
+// Waiting too, but above the moderators: the panel must not kick past the role ladder
+const high = makeMember(guild, '300000000000000005', { roleIds: [UNVERIFIED], position: 20 });
+// Waiting when the purge starts, let in by a moderator while it runs
+const letIn = makeMember(guild, '300000000000000006', { roleIds: [UNVERIFIED] });
 const kicks = [];
 const bans = [];
-for (const member of [...waiting, approved]) member.kick = async reason => { kicks.push({ id: member.id, reason }); guild.members.cache.delete(member.id); };
+for (const member of [...waiting, approved, high, letIn]) Object.assign(member, { kickable: true, bannable: true });
+for (const member of [...waiting, approved, high, letIn]) member.kick = async reason => { kicks.push({ id: member.id, reason }); guild.members.cache.delete(member.id); };
 guild.members.ban = async (id, options) => { bans.push({ id, ...options }); guild.members.cache.delete(id); };
 guild.memberCount = guild.members.cache.size;
 
 const RAID = {
     id: 'raid-1', guildId: guild.id, startedAt: '2026-12-22T11:05:00.000Z', detectedAt: '2026-12-22T11:05:30.000Z',
     lastJoinAt: '2026-12-22T11:06:00.000Z', endedAt: null, joins: 10, windowSeconds: 60, lockdownByUs: true, unlockedAt: null,
-    memberIds: [...waiting.map(m => m.id), approved.id, '300000000000000009']
+    memberIds: [...waiting.map(m => m.id), approved.id, '300000000000000009', high.id, letIn.id]
 };
 
 (async () => {
@@ -98,7 +103,7 @@ const RAID = {
         assert.strictEqual(res.body.settings.enabled, false);
         assert.strictEqual(res.body.settings.joins, 10);
         assert.deepStrictEqual(res.body.channels, [{ id: TEXT, name: 'модераторы' }]);
-        assert.deepStrictEqual(res.body.raids.map(r => [r.id, r.members, r.waiting, r.active, r.lockdownByUs]), [['raid-1', 4, 2, true, true]]);
+        assert.deepStrictEqual(res.body.raids.map(r => [r.id, r.members, r.waiting, r.active, r.lockdownByUs]), [['raid-1', 6, 4, true, true]]);
         assert.deepStrictEqual([res.body.canManage, res.body.canKick, res.body.canBan], [false, false, false]);
 
         // ---- settings: administrators only, every range checked ----
@@ -140,10 +145,13 @@ const RAID = {
         assert.strictEqual((await call('POST', '/raids/raid-1/purge', { action: 'kick' })).status, 403);
         session = { userId: KICKER, username: 'kicker' };
         res = await call('GET', '/raids/raid-1/preview');
-        assert.deepStrictEqual(res.body, { count: 2 }, 'only those still waiting and still here');
+        assert.deepStrictEqual(res.body, { count: 4 }, 'only those still waiting and still here');
         assert.strictEqual((await call('GET', '/raids/nope/preview')).status, 404);
         assert.strictEqual((await call('POST', '/raids/raid-1/purge', { action: 'ban' })).status, 403, 'banning needs Ban Members');
         assert.strictEqual((await call('POST', '/raids/raid-1/purge', { action: 'nuke' })).status, 400);
+        // The moderator lets one in after the count but before the kick reaches them
+        const kickOf = waiting[1].kick;
+        waiting[1].kick = async reason => { letIn.roles.cache.delete(UNVERIFIED); return kickOf(reason); };
         res = await call('POST', '/raids/raid-1/purge', { action: 'kick' });
         assert.strictEqual(res.status, 200, JSON.stringify(res.body));
         assert.ok(res.body.task?.id);
@@ -151,14 +159,16 @@ const RAID = {
         assert.deepStrictEqual(kicks.map(k => k.id).sort(), waiting.map(m => m.id).sort());
         assert.ok(kicks.every(k => /Антирейд/.test(k.reason)));
         assert.ok(guild.members.cache.has(approved.id), 'the one let in stays');
+        assert.ok(guild.members.cache.has(letIn.id), 'let in meanwhile: left alone');
+        assert.ok(guild.members.cache.has(high.id), 'above the moderator: left alone');
         const purged = logged.find(e => e.action === 'antiraid.wave_purged');
-        assert.deepStrictEqual({ ...purged.details }, { raidId: 'raid-1', action: 'kick', done: 2, failed: 0 });
+        assert.deepStrictEqual({ ...purged.details }, { raidId: 'raid-1', action: 'kick', done: 2, failed: 1 });
         assert.strictEqual(purged.actorId, KICKER);
-        assert.deepStrictEqual((await call('GET', '/raids/raid-1/preview')).body, { count: 0 });
+        assert.deepStrictEqual((await call('GET', '/raids/raid-1/preview')).body, { count: 1 }, 'the higher one still waits');
 
         // Ban: the admin, nobody left waiting → a task with nothing in it, fine
         session = { userId: ADMIN, username: 'admin' };
-        const late = makeMember(guild, '300000000000000004', { roleIds: [UNVERIFIED] });
+        const late = Object.assign(makeMember(guild, '300000000000000004', { roleIds: [UNVERIFIED] }), { bannable: true });
         RaidService.raidsOf(guild.id)[0].memberIds.push(late.id);
         res = await call('POST', '/raids/raid-1/purge', { action: 'ban' });
         assert.strictEqual(res.status, 200);

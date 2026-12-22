@@ -332,6 +332,7 @@ export default function App() {
                             myId={me?.id}
                             onChanged={() => setReloadWaiting(n => n + 1)}
                             onOpenMember={setDrawerUserId}
+                            onOpenAntiraid={senior ? () => openSettings('antiraid') : null}
                             toast={toast}
                         />
                     )}

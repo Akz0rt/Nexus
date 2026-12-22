@@ -35,7 +35,7 @@ export function LockdownBanner({ lockdown, canManage, onEdit, onOpen }) {
                 <strong>Сервер закрыт</strong>{' '}
                 <span>
                     с <span title={formatDateTime(lockdown.since)}>{sinceLabel(lockdown.since)}</span>
-                    {' · '}включил {lockdown.actorTag || 'администратор'}{done && ` · ${done}`}
+                    {' · '}{lockdown.actorId === 'antiraid' ? 'включил Антирейд: волна входов' : `включил ${lockdown.actorTag || 'администратор'}`}{done && ` · ${done}`}
                 </span>
             </span>
             {canManage && (

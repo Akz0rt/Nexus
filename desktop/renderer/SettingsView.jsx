@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { apiGet, apiPatch, describeError } from './api.js';
 import { ErrorState } from './States.jsx';
+import AntiraidSection from './AntiraidSection.jsx';
 
 const SECTIONS = [
     { id: 'verification', label: 'Пропуск' },
     { id: 'moderation', label: 'Модерация' },
     { id: 'lockdown', label: 'Lockdown' },
+    { id: 'antiraid', label: 'Антирейд' },
     { id: 'birthdays', label: 'Дни рождения' },
     { id: 'general', label: 'Общие' },
     { id: 'diagnostics', label: 'Диагностика' }
@@ -28,8 +30,8 @@ const SAVE_ERRORS = {
 };
 
 const LEVEL_MARK = { ok: '✓', warn: '!', bad: '✕' };
-const GROUPS = { intents: 'Intents', permissions: 'Права бота', verification: 'Пропуск', lockdown: 'Lockdown', birthdays: 'Дни рождения', banner: 'Баннер', system: 'Система' };
-const SECTION_NAMES = { verification: 'Пропуск', lockdown: 'Lockdown', birthdays: 'Дни рождения', general: 'Общие' };
+const GROUPS = { intents: 'Intents', permissions: 'Права бота', verification: 'Пропуск', lockdown: 'Lockdown', antiraid: 'Антирейд', birthdays: 'Дни рождения', banner: 'Баннер', system: 'Система' };
+const SECTION_NAMES = { verification: 'Пропуск', lockdown: 'Lockdown', antiraid: 'Антирейд', birthdays: 'Дни рождения', general: 'Общие' };
 
 function slowmodeLabel(seconds) {
     if (seconds < 60) return `${seconds} секунд`;
@@ -432,10 +434,11 @@ export default function SettingsView({ guildId, requestedSection, toast }) {
                 </div>
             </div>
             <p className="muted small">Только для администраторов. Сохраняется для этого сервера и применяется сразу, без перезапуска бота.</p>
-            {error && section !== 'diagnostics' && <ErrorState what="настройки" error={error} onRetry={() => setReload(n => n + 1)} />}
+            {error && section !== 'diagnostics' && section !== 'antiraid' && <ErrorState what="настройки" error={error} onRetry={() => setReload(n => n + 1)} />}
             {section === 'verification' && props && <VerificationSection {...props} />}
             {section === 'moderation' && props && <ModerationSection {...props} />}
             {section === 'lockdown' && props && <LockdownSection {...props} />}
+            {section === 'antiraid' && <AntiraidSection guildId={guildId} toast={toast} />}
             {section === 'birthdays' && props && <BirthdaysSection {...props} onOpenSection={setSection} />}
             {section === 'general' && props && <GeneralSection {...props} />}
             {section === 'diagnostics' && <DiagnosticsSection guildId={guildId} onOpenSection={setSection} />}

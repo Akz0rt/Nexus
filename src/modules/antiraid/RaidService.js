@@ -4,6 +4,7 @@ const config = require('../../config');
 const GuildSettingsService = require('../../services/GuildSettingsService');
 const AuditLogService = require('../../services/AuditLogService');
 const LockdownService = require('../lockdown/LockdownService');
+const { targetProblem } = require('../moderation/ModerationService');
 
 /**
  * Antiraid: a wave of joins (N people in M seconds) is a raid. The bot closes the server with
@@ -267,14 +268,19 @@ class RaidService {
         const raid = this.raidsOf(guild.id).find(r => r.id === raidId);
         if (!raid) return null;
         const settings = await GuildSettingsService.get(guild.id);
-        if (!settings.unverifiedRoleId) return [];
         return raid.memberIds
             .map(id => guild.members.cache.get(id))
-            .filter(member => member
-                && !member.user?.bot
-                && !member.premiumSince
-                && member.roles.cache.has(settings.unverifiedRoleId)
-                && !(settings.boosterRoleId && member.roles.cache.has(settings.boosterRoleId)));
+            .filter(member => this.stillWaiting(member, settings));
+    }
+
+    /** On the server, waiting for the pass, not a booster or their account */
+    stillWaiting(member, settings) {
+        return Boolean(member
+            && settings.unverifiedRoleId
+            && !member.user?.bot
+            && !member.premiumSince
+            && member.roles.cache.has(settings.unverifiedRoleId)
+            && !(settings.boosterRoleId && member.roles.cache.has(settings.boosterRoleId)));
     }
 
     /**
@@ -290,12 +296,23 @@ class RaidService {
             actorId: actor.id,
             exec: async hooks => {
                 const members = (await this.waveWaiting(guild, raidId)) || [];
+                const actorMember = guild.members.cache.get(actor.id) || await guild.members.fetch(actor.id).catch(() => null);
                 hooks.onStart(members.length);
                 const done = [];
                 const failed = [];
-                for (const member of members) {
+                const skip = (member, name, code) => {
+                    failed.push({ userId: member.id, name, code });
+                    hooks.onItem({ userId: member.id, name, code });
+                };
+                for (const listed of members) {
                     if (hooks.isCancelled()) break;
-                    const name = member.displayName || member.user?.username || null;
+                    const name = listed.displayName || listed.user?.username || null;
+                    // Checked again right before: a moderator may have let them in meanwhile
+                    const member = guild.members.cache.get(listed.id);
+                    if (!this.stillWaiting(member, await GuildSettingsService.get(guild.id))) continue;
+                    // The same ladder as a kick or ban by hand: not above the one who pressed
+                    const problem = actorMember ? targetProblem(guild, actorMember, member, action === 'ban' ? 'bannable' : 'kickable') : 'forbidden';
+                    if (problem) { skip(member, name, problem); continue; }
                     try {
                         if (action === 'ban') await guild.members.ban(member.id, { reason, deleteMessageSeconds: 60 * 60 });
                         else await member.kick(reason);

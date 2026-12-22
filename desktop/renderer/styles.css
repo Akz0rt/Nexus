@@ -1616,3 +1616,19 @@ body:has(.action-bar) .toasts, body:has(.selection-bar.is-floating) .toasts { bo
 .suggestion-actions { display: flex; gap: 6px; flex: none; }
 .icon-pick { display: flex; align-items: center; gap: 12px; }
 .icon-preview { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; background: var(--surface); flex: none; }
+
+/* Settings → Антирейд */
+.antiraid .settings-group { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 10px; margin: 0; }
+.antiraid .settings-group:disabled { opacity: 0.55; }
+.antiraid .settings-group legend { padding: 0 6px; font-weight: 600; }
+.antiraid .field-row { display: flex; gap: 14px; flex-wrap: wrap; }
+.antiraid .field-number { display: inline-flex; align-items: center; gap: 6px; }
+.antiraid .field-number input { width: 76px; }
+.antiraid .check-strong { font-weight: 600; }
+.raid-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.raid-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.raid-row.is-active { border-color: var(--danger); }
+.raid-text { flex: 1; min-width: 0; }
+.radio-row { display: grid; gap: 6px; margin-top: 8px; }
+.raid-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 10px; border: 1px solid var(--danger); border-radius: 8px; }
+.raid-note span { flex: 1; }

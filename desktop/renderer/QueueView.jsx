@@ -175,7 +175,7 @@ function HandledRow({ item, onOpenMember }) {
     );
 }
 
-export default function QueueView({ guildId, waiting, seen, revision, presence = [], myId, requestedTab, onChanged, onOpenMember, toast }) {
+export default function QueueView({ guildId, waiting, seen, revision, presence = [], myId, requestedTab, onChanged, onOpenMember, onOpenAntiraid = null, toast }) {
     const [tab, setTab] = useState('waiting');
     useEffect(() => { if (requestedTab?.tab) setTab(requestedTab.tab); }, [requestedTab]);
     const [sort, setSort] = useState('oldest');
@@ -405,6 +405,8 @@ export default function QueueView({ guildId, waiting, seen, revision, presence =
     }, [focusedId, seen.markSeen]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const waitingCount = waiting?.items?.length ?? 0;
+    // Waiting people Antiraid saw come in with a raid wave
+    const waveCount = (waiting?.items || []).filter(item => item.member.flags?.some(flag => flag.code === 'raid_wave')).length;
     const shownCount = ids.length;
     const filtered = filters.flagged || filters.young || filters.unseen || filters.invite || joined !== 'all';
     const tabLabel = id => {
@@ -430,6 +432,12 @@ export default function QueueView({ guildId, waiting, seen, revision, presence =
 
             {tab === 'waiting' && (
                 <>
+                    {waveCount > 0 && (
+                        <div className="raid-note" role="status">
+                            <span><strong>Рейд-волна в очереди:</strong> {waveCount} — Антирейд видел, как они зашли волной.</span>
+                            {onOpenAntiraid && <button type="button" className="btn btn-small btn-danger" onClick={onOpenAntiraid}>Убрать всю волну…</button>}
+                        </div>
+                    )}
                     <div className="toolbar queue-toolbar">
                         <select value={sort} onChange={e => setSort(e.target.value)} aria-label="Сортировка">
                             {Object.entries(SORTS).map(([id, s]) => <option key={id} value={id}>{s.label}</option>)}

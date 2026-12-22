@@ -133,6 +133,33 @@ async function run(guild, { database = pingDatabase } = {}) {
         }
     }
 
+    // Antiraid: only when it is on — what it does needs these
+    if (settings.antiraid?.enabled) {
+        const antiraid = settings.antiraid;
+        const needs = [
+            { flag: PermissionFlagsBits.ManageGuild, label: 'Управлять сервером', hint: 'без него Антирейд не закроет сервер (Lockdown)', when: antiraid.autoLockdown },
+            { flag: PermissionFlagsBits.KickMembers, label: 'Выгонять участников', hint: 'нужно, чтобы убрать волну и кикать новые аккаунты', when: true },
+            { flag: PermissionFlagsBits.BanMembers, label: 'Банить участников', hint: 'нужно, чтобы забанить волну', when: true },
+            { flag: PermissionFlagsBits.ModerateMembers, label: 'Отправлять участников подумать о своём поведении', hint: 'без него антиспам не даст тайм-аут', when: antiraid.spam.enabled },
+            { flag: PermissionFlagsBits.ManageMessages, label: 'Управлять сообщениями', hint: 'без него антиспам не удалит спам', when: antiraid.spam.enabled }
+        ];
+        for (const need of needs.filter(n => n.when)) {
+            const has = Boolean(me?.permissions.has(need.flag));
+            checks.push(check('antiraid', need.label, has ? 'ok' : 'bad', has ? null : need.hint, FIX.permission(need.label)));
+        }
+        if (antiraid.alertChannelId) {
+            const channel = guild.channels.cache.get(antiraid.alertChannelId);
+            if (!channel) {
+                checks.push(check('antiraid', 'Канал оповещений', 'bad', 'канал удалён — выберите другой', FIX.pick('выберите другой канал оповещений', 'antiraid')));
+            } else {
+                const perms = channel.permissionsFor?.(me);
+                const can = Boolean(perms?.has(PermissionFlagsBits.ViewChannel) && perms?.has(PermissionFlagsBits.SendMessages));
+                checks.push(check('antiraid', `Бот пишет в #${channel.name}`, can ? 'ok' : 'bad',
+                    can ? null : 'боту не хватает прав в этом канале', FIX.channelPermissions(channel.name, '«Просматривать канал», «Отправлять сообщения»')));
+            }
+        }
+    }
+
     // Azure variables (and the old shared birthday list) belong to GUILD_ID; without it they go
     // to the oldest server and the old list isn't copied anywhere. Shown on that server only
     if (!config.guildId && (client?.guilds?.cache.size || 0) > 1 && guild.id === GuildSettingsService.mainGuildId(client)) {
