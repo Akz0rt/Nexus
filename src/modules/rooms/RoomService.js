@@ -347,6 +347,14 @@ class RoomService {
         return room;
     }
 
+    /** Change fields of a room that is still open (under its lock) */
+    patch(guild, roomId, fields) {
+        return this.serial(`room:${roomId}`, async () => {
+            const room = this.roomsOf(guild.id).get(roomId);
+            return room ? this.commit({ ...room, ...fields }) : null;
+        });
+    }
+
     /** Redraw the card in the room's chat (code, owner, count); a lost card is not an error */
     async refreshControl(guild, room) {
         if (!room.controlMessageId) return;
@@ -439,6 +447,82 @@ class RoomService {
                 if (ownerId !== room.ownerId) await this.refreshControl(guild, next);
             });
         }
+    }
+
+    // --- Closing ------------------------------------------------------------------------
+
+    /**
+     * Close a room: the channel goes (unless it is already gone), the record stays a week.
+     * @param {'empty'|'deleted'|'admin'} reason
+     */
+    close(guild, roomId, reason, actor = null, source = 'bot') {
+        return this.serial(`room:${roomId}`, async () => {
+            const room = this.roomsOf(guild.id).get(roomId);
+            if (!room) return { ok: false, code: 'room_not_found' };
+            if (reason !== 'deleted') {
+                const channel = guild.channels.cache.get(room.channelId);
+                await channel?.delete(reason === 'empty' ? 'Приватная комната пустая' : 'Приватная комната закрыта').catch(error =>
+                    console.error('Rooms: deleting the channel failed:', error.message || error));
+            }
+            const closed = { ...room, status: 'closed', closedAt: new Date().toISOString(), closeReason: reason, ttl: CLOSED_TTL_SECONDS };
+            await this.writeDoc(closed);
+            this.forget(room);
+            await this.log(guild.id, 'room.closed', actor, source, { roomId: room.id, channelId: room.channelId, name: room.name, reason });
+            return { ok: true };
+        });
+    }
+
+    /** Someone deleted the channel by hand */
+    async onChannelDeleted(guild, channelId) {
+        const room = this.roomByChannel(guild.id, channelId);
+        if (room) await this.close(guild, room.id, 'deleted');
+    }
+
+    /** The minute check: missing channels, rooms empty for EMPTY_MS (also after a restart) */
+    async sweep(guild, now = Date.now()) {
+        await this.ensureLoaded(guild.id);
+        for (const room of [...this.roomsOf(guild.id).values()]) {
+            const channel = guild.channels.cache.get(room.channelId);
+            if (!channel) {
+                await this.close(guild, room.id, 'deleted');
+                continue;
+            }
+            if (humansIn(channel).length) {
+                if (room.emptySince) await this.patch(guild, room.id, { emptySince: null });
+                continue;
+            }
+            if (!room.emptySince) {
+                // Empty and nobody knows since when (bot was down): count from now
+                await this.patch(guild, room.id, { emptySince: new Date(now).toISOString() });
+                continue;
+            }
+            if (now - Date.parse(room.emptySince) >= this.EMPTY_MS) await this.close(guild, room.id, 'empty');
+        }
+    }
+
+    async adminClose(guild, roomId, actor, source) {
+        if (!await this.fetchActor(guild, actor)) return { ok: false, code: 'forbidden' };
+        return this.close(guild, roomId, 'admin', actor, source);
+    }
+
+    /** Open rooms for the panel */
+    listOpen(guild) {
+        return [...this.roomsOf(guild.id).values()]
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+            .map(room => {
+                const channel = guild.channels.cache.get(room.channelId);
+                const owner = guild.members.cache.get(room.ownerId);
+                return {
+                    id: room.id,
+                    name: channel?.name || room.name,
+                    channelId: room.channelId,
+                    ownerId: room.ownerId,
+                    ownerName: owner?.displayName || owner?.user?.username || null,
+                    inside: humansIn(channel).length,
+                    accessCount: room.memberIds.length,
+                    createdAt: room.createdAt
+                };
+            });
     }
 }
 

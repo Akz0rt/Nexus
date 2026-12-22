@@ -370,7 +370,91 @@ async function emptySince() {
     assert.strictEqual(current(guild, room).emptySince, new Date(T0 + 30_000).toISOString());
 }
 
-const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince };
+async function emptyCloses() {
+    reset();
+    const { guild, creator } = setup();
+    await enable(guild);
+    const { room } = await RoomService.create(guild, creator, {});
+    const created = Date.parse(room.createdAt);
+    await RoomService.sweep(guild, created + 4 * 60_000);
+    assert.ok(RoomService.isPrivateRoom(guild.id, room.channelId), 'still there after 4 min');
+    await RoomService.sweep(guild, created + 5 * 60_000);
+    assert.strictEqual(RoomService.isPrivateRoom(guild.id, room.channelId), false, 'gone after 5 min');
+    assert.ok(guild.channels.created[0].channel.deleted, 'channel deleted');
+    const stored = docs.get(key(guild.id, room.id));
+    assert.strictEqual(stored.status, 'closed');
+    assert.strictEqual(stored.closeReason, 'empty');
+    assert.strictEqual(stored.ttl, 604800);
+    assert.ok(logs.some(entry => entry.action === 'room.closed' && entry.details.reason === 'empty'));
+}
+
+async function occupiedStays() {
+    const { guild, friend, room, channel } = await roomWithFriends();
+    enter(guild, friend, channel.id, T0);
+    await RoomService.onVoiceState(guild, null, channel.id, FRIEND, T0);
+    await RoomService.sweep(guild, Date.parse(room.createdAt) + 60 * 60_000);
+    assert.ok(RoomService.isPrivateRoom(guild.id, room.channelId));
+    assert.strictEqual(channel.deleted, false);
+}
+
+async function manualDelete() {
+    const { guild, room, channel } = await roomWithFriends();
+    let deletes = 0;
+    channel.delete = async () => { deletes++; };
+    guild.channels.cache.delete(channel.id);
+    await RoomService.onChannelDeleted(guild, channel.id);
+    assert.strictEqual(RoomService.isPrivateRoom(guild.id, room.channelId), false);
+    assert.strictEqual(deletes, 0, 'already gone: not deleted again');
+    assert.strictEqual(docs.get(key(guild.id, room.id)).closeReason, 'deleted');
+    await RoomService.onChannelDeleted(guild, OTHER_VOICE); // an ordinary channel: nothing happens
+}
+
+async function restart() {
+    reset();
+    const { guild } = setup();
+    await enable(guild);
+    const gone = makeChannel(guild, { id: '700000000000999001', name: '🔒 Пропал' });
+    const quiet = makeChannel(guild, { id: '700000000000999002', name: '🔒 Тихая' });
+    guild.channels.cache.delete(gone.id); // deleted while the bot was down
+    const base = { guildId: guild.id, kind: 'room', createdBy: CREATOR, ownerId: CREATOR, memberIds: [CREATOR], userLimit: 0, createdAt: new Date(T0 - 3600_000).toISOString(), status: 'open', controlMessageId: null };
+    await RoomService.writeDoc({ ...base, id: 'r-gone', channelId: gone.id, name: gone.name, code: 'AAAAAA', emptySince: null });
+    await RoomService.writeDoc({ ...base, id: 'r-quiet', channelId: quiet.id, name: quiet.name, code: 'BBBBBB', emptySince: null, createdBy: FRIEND, ownerId: FRIEND, memberIds: [FRIEND] });
+
+    await RoomService.load(guild.id);
+    await RoomService.sweep(guild, T0);
+    assert.strictEqual(docs.get(key(guild.id, 'r-gone')).status, 'closed');
+    assert.strictEqual(docs.get(key(guild.id, 'r-gone')).closeReason, 'deleted');
+    assert.strictEqual(docs.get(key(guild.id, 'r-quiet')).emptySince, new Date(T0).toISOString(), 'counting starts at the restart');
+    await RoomService.sweep(guild, T0 + 4 * 60_000);
+    assert.ok(RoomService.isPrivateRoom(guild.id, quiet.id));
+    await RoomService.sweep(guild, T0 + 5 * 60_000);
+    assert.strictEqual(RoomService.isPrivateRoom(guild.id, quiet.id), false);
+    assert.ok(quiet.deleted);
+}
+
+async function adminClose() {
+    const { guild, creator, room } = await roomWithFriends();
+    assert.strictEqual((await RoomService.adminClose(guild, room.id, creator, 'panel')).code, 'forbidden');
+    const manager = makeMember(guild, '200000000000000009', { perms: flag => flag === PermissionFlagsBits.ManageChannels });
+    assert.strictEqual((await RoomService.adminClose(guild, 'nope', manager, 'panel')).code, 'room_not_found');
+    assert.ok((await RoomService.adminClose(guild, room.id, manager, 'panel')).ok);
+    assert.strictEqual(docs.get(key(guild.id, room.id)).closeReason, 'admin');
+    assert.ok(logs.some(entry => entry.action === 'room.closed' && entry.actorId === manager.id && entry.source === 'panel'));
+    // The creator may make a new one now: only open rooms count
+    assert.ok((await RoomService.create(guild, creator, {})).ok);
+}
+
+async function listOpen() {
+    const { guild, friend, room, channel } = await roomWithFriends();
+    enter(guild, friend, channel.id, T0);
+    const list = RoomService.listOpen(guild);
+    assert.deepStrictEqual(list, [{
+        id: room.id, name: channel.name, channelId: channel.id, ownerId: CREATOR, ownerName: `name-${CREATOR}`,
+        inside: 1, accessCount: 3, createdAt: room.createdAt
+    }]);
+}
+
+const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince, emptyCloses, occupiedStays, manualDelete, restart, adminClose, listOpen };
 
 if (require.main === module) {
     (async () => {
