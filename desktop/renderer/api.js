@@ -113,7 +113,9 @@ const ERROR_TEXT = {
     template_changed: 'Администратор только что изменил этот шаблон — посмотрите, что в нём теперь, и выберите ещё раз.',
     report_other_member: 'Эта жалоба про другого участника.',
     not_found: 'Бот не знает такого запроса — возможно, он ещё не обновился до этой версии приложения.',
-    internal_error: 'На стороне бота произошла ошибка.'
+    internal_error: 'На стороне бота произошла ошибка.',
+    invalid_value: 'Проверьте значения в форме.',
+    raid_not_found: 'Этого рейда уже нет — прошло больше 30 дней.'
 };
 
 /** The raw code of a failed request, for tooltips (never shown as the message itself). */

@@ -441,7 +441,76 @@ async function wiring() {
     assert.ok(client.listenerCount(Events.MessageCreate) >= 1, 'messages reach the antispam');
 }
 
+async function boostersAndModsNeverKicked() {
+    reset();
+    const { PermissionFlagsBits } = require('discord.js');
+    const guild = setup({ antiraid: { youngKick: { enabled: true, days: 7 } } });
+    await joinMany(guild, 10, T0);
+    const booster = newcomer(guild, { ageDays: 1 });
+    booster.premiumSince = new Date(T0);
+    const passHolder = newcomer(guild, { ageDays: 1 });
+    require('../src/modules/boosters/BoosterPassService').index.add(`${guild.id}:${passHolder.id}`);
+    const markerHolder = newcomer(guild, { ageDays: 1 });
+    settingsOf(guild).boosterRoleId = '500000000000000099';
+    markerHolder.roles.cache.set('500000000000000099', { id: '500000000000000099' });
+    const mod = newcomer(guild, { ageDays: 1 });
+    mod.permissions = { has: flag => flag === PermissionFlagsBits.ManageMessages };
+    for (const member of [booster, passHolder, markerHolder, mod]) {
+        const { raid } = await RaidService.onJoin(guild, member, T0 + 20_000);
+        assert.strictEqual(await RaidService.screenYoung(guild, member, raid, T0 + 20_000), 'skipped', member.id);
+        assert.strictEqual(member.kicked, null);
+    }
+}
+
+async function approvedInWaveNotKicked() {
+    reset();
+    const antiraidModule = require('../src/modules/antiraid');
+    const UNV = '500000000000000001';
+    const guild = setup({ antiraid: { joins: 3, youngKick: { enabled: true, days: 7 } } });
+    settingsOf(guild).unverifiedRoleId = UNV;
+    const early = newcomer(guild, { ageDays: 1 }); // young, but a moderator already let them in
+    const others = [newcomer(guild), newcomer(guild)];
+    others.forEach(m => m.roles.cache.set(UNV, { id: UNV }));
+    for (const member of [early, ...others]) {
+        member.guild = guild;
+        await antiraidModule.handleJoin(member);
+    }
+    assert.ok(RaidService.activeRaid(guild.id));
+    assert.strictEqual(early.kicked, null, 'already let in: not kicked when the raid is noticed later');
+}
+
+async function openServerTrickleEnds() {
+    reset();
+    const guild = setup({ antiraid: { autoLockdown: false } });
+    await joinMany(guild, 10, T0);
+    const raid = RaidService.activeRaid(guild.id);
+    // The server stays open: ordinary people keep coming, one every 5 minutes
+    const ordinary = [];
+    for (let i = 1; i <= 6; i++) {
+        const member = newcomer(guild);
+        ordinary.push(member);
+        await RaidService.onJoin(guild, member, T0 + i * 5 * 60_000);
+        await RaidService.tick(guild, T0 + i * 5 * 60_000 + 1000);
+    }
+    assert.strictEqual(RaidService.activeRaid(guild.id), null, 'the raid ends: a trickle is not a wave');
+    assert.ok(ordinary.every(member => !raids.get(raid.id).memberIds.includes(member.id)), 'ordinary joiners are not in the wave');
+}
+
+async function secondRaidUnderOurLockdown() {
+    reset();
+    const guild = setup({ antiraid: { autoUnlockMinutes: 30 } });
+    await joinMany(guild, 10, T0);
+    await RaidService.tick(guild, T0 + 20 * 60_000); // first raid over, our Lockdown still on
+    await joinMany(guild, 10, T0 + 25 * 60_000); // somehow another wave (vanity link)
+    const second = RaidService.activeRaid(guild.id);
+    assert.strictEqual(second.lockdownByUs, true, 'our Lockdown is still ours');
+    await RaidService.tick(guild, T0 + 25 * 60_000 + 9000 + 10 * 60_000);
+    await RaidService.tick(guild, T0 + 25 * 60_000 + 9000 + 40 * 60_000);
+    assert.strictEqual(settingsOf(guild).lockdownState.active, false, 'auto-unlock still happens');
+}
+
 const tests = {
+    boostersAndModsNeverKicked, approvedInWaveNotKicked, openServerTrickleEnds, secondRaidUnderOurLockdown,
     wiring, settingsDefaults, detectsWave, sameUserOnce, slowJoinsNoRaid, botsNotCounted, disabledDoesNothing, customThreshold,
     noAutoLockdown, humanLockdownKept, appendsDuringRaid, endsAfterQuiet, autoUnlock, noUnlockOfLaterHumanLockdown,
     noRelockAfterManualOff, retryFailedLockdown, storageDownStillActs, wholeWaveScreened, newRaidAfterEnd, alertChannel, restartKeepsRaid, isolation,

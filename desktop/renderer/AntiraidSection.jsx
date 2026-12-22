@@ -35,14 +35,15 @@ function NumberField({ label, value, onChange, min, max, suffix, disabled }) {
 }
 
 /** «Убрать всю волну»: shows how many first, then kicks or bans them in the background */
-function PurgeDialog({ guildId, raid, canKick, canBan, onClose, onStarted, toast }) {
+export function PurgeDialog({ guildId, raid, canKick, canBan, onClose, onStarted, toast }) {
     const [count, setCount] = useState(null);
+    const [previewError, setPreviewError] = useState(null);
     const [action, setAction] = useState(canKick ? 'kick' : 'ban');
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         apiGet(`/guilds/${guildId}/antiraid/raids/${raid.id}/preview`)
             .then(data => setCount(data.count))
-            .catch(() => setCount(0));
+            .catch(err => setPreviewError(describeError(err)));
     }, [guildId, raid.id]);
     const submit = async () => {
         setBusy(true);
@@ -55,7 +56,8 @@ function PurgeDialog({ guildId, raid, canKick, canBan, onClose, onStarted, toast
     return (
         <Dialog title="Убрать всю волну" onClose={onClose} onSubmit={count ? submit : undefined}
             submitLabel={count ? (action === 'ban' ? `Забанить ${count}` : `Кикнуть ${count}`) : null} submitTone="danger" busy={busy}>
-            {count === null && <p className="muted">Считаем…</p>}
+            {previewError && <p className="error">{previewError}</p>}
+            {count === null && !previewError && <p className="muted">Считаем…</p>}
             {count === 0 && <p>Из этой волны никто не ждёт пропуска — убирать некого.</p>}
             {count > 0 && (
                 <>
@@ -76,6 +78,31 @@ function PurgeDialog({ guildId, raid, canKick, canBan, onClose, onStarted, toast
                 </>
             )}
         </Dialog>
+    );
+}
+
+/**
+ * «Убрать всю волну…» for the queue: anyone who may kick or ban gets it (not only administrators).
+ * Takes the newest raid that still has people waiting.
+ */
+export function WavePurgeButton({ guildId, toast, onDone }) {
+    const [info, setInfo] = useState(null);
+    const [open, setOpen] = useState(false);
+    useEffect(() => {
+        let cancelled = false;
+        apiGet(`/guilds/${guildId}/antiraid`).then(data => { if (!cancelled) setInfo(data); }).catch(() => {});
+        return () => { cancelled = true; };
+    }, [guildId]);
+    const raid = info?.raids.find(r => r.waiting > 0);
+    if (!raid || !(info.canKick || info.canBan)) return null;
+    return (
+        <>
+            <button type="button" className="btn btn-small btn-danger" onClick={() => setOpen(true)}>Убрать всю волну…</button>
+            {open && (
+                <PurgeDialog guildId={guildId} raid={raid} canKick={info.canKick} canBan={info.canBan} toast={toast}
+                    onClose={() => setOpen(false)} onStarted={() => { setOpen(false); onDone?.(); }} />
+            )}
+        </>
     );
 }
 
@@ -128,7 +155,7 @@ export default function AntiraidSection({ guildId, toast }) {
         setSaveError(null);
         const result = await apiPut(`/guilds/${guildId}/antiraid/settings`, draft);
         setBusy(false);
-        if (!result.ok) { setSaveError(FIELD_ERRORS[result.field] || describeError(result)); return; }
+        if (!result.ok) { setSaveError(FIELD_ERRORS[result.body?.field] || describeError(result)); return; }
         setData(d => ({ ...d, settings: result.data.settings }));
         setDraft(structuredClone(result.data.settings));
         toast('Настройки антирейда сохранены');

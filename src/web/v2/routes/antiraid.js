@@ -48,8 +48,10 @@ router.get('/', async (req, res, next) => {
         const raids = (await RaidService.listRaids(guild.id)).slice(0, 5);
         const rows = [];
         for (const raid of raids) rows.push(serializeRaid(raid, ((await RaidService.waveWaiting(guild, raid.id)) || []).length));
+        // A deleted alert channel reads as none, so the form can still be saved
+        const settings = { ...antiraid, alertChannelId: TEXT_TYPES.has(guild.channels.cache.get(antiraid.alertChannelId)?.type) ? antiraid.alertChannelId : null };
         res.json({
-            settings: antiraid,
+            settings,
             channels: [...guild.channels.cache.values()]
                 .filter(channel => TEXT_TYPES.has(channel.type))
                 .sort((a, b) => (a.rawPosition || 0) - (b.rawPosition || 0))
@@ -67,6 +69,9 @@ router.get('/', async (req, res, next) => {
 /** The next settings from a partial body, or { field } of the first wrong value */
 function nextSettings(current, body, guild) {
     const next = structuredClone(current);
+    for (const group of ['youngKick', 'spam']) {
+        if (group in body && (typeof body[group] !== 'object' || body[group] === null || Array.isArray(body[group]))) return { field: group };
+    }
     for (const key of ['enabled', 'autoLockdown']) if (key in body) next[key] = body[key] === true;
     if (body.youngKick && 'enabled' in body.youngKick) next.youngKick.enabled = body.youngKick.enabled === true;
     if (body.spam && 'enabled' in body.spam) next.spam.enabled = body.spam.enabled === true;

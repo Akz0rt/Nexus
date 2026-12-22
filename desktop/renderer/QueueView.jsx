@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost, describeError } from './api.js';
+import { WavePurgeButton } from './AntiraidSection.jsx';
 import { GENDER_LABELS, ROLE_PROBLEMS, accountAge, formatDateTime, formatTime, waitLabel } from './format.js';
 import Avatar, { MemberLink } from './Avatar.jsx';
 import { ExtraRolesDialog, useAssignable } from './RoleDialogs.jsx';
@@ -175,7 +176,7 @@ function HandledRow({ item, onOpenMember }) {
     );
 }
 
-export default function QueueView({ guildId, waiting, seen, revision, presence = [], myId, requestedTab, onChanged, onOpenMember, onOpenAntiraid = null, toast }) {
+export default function QueueView({ guildId, waiting, seen, revision, presence = [], myId, requestedTab, onChanged, onOpenMember, toast }) {
     const [tab, setTab] = useState('waiting');
     useEffect(() => { if (requestedTab?.tab) setTab(requestedTab.tab); }, [requestedTab]);
     const [sort, setSort] = useState('oldest');
@@ -435,7 +436,7 @@ export default function QueueView({ guildId, waiting, seen, revision, presence =
                     {waveCount > 0 && (
                         <div className="raid-note" role="status">
                             <span><strong>Рейд-волна в очереди:</strong> {waveCount} — Антирейд видел, как они зашли волной.</span>
-                            {onOpenAntiraid && <button type="button" className="btn btn-small btn-danger" onClick={onOpenAntiraid}>Убрать всю волну…</button>}
+                            <WavePurgeButton guildId={guildId} toast={toast} onDone={() => setTimeout(onChanged, 3000)} />
                         </div>
                     )}
                     <div className="toolbar queue-toolbar">

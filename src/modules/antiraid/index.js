@@ -12,7 +12,9 @@ async function handleJoin(member) {
     const people = triggered
         ? raid.memberIds.map(id => (id === member.id ? member : guild.members.cache.get(id))).filter(Boolean)
         : [member];
-    for (const person of people) await RaidService.screenYoung(guild, person, raid);
+    for (const person of people) {
+        await RaidService.screenYoung(guild, person, raid, Date.now(), { requireWaiting: person !== member });
+    }
 }
 
 async function tickAll(client) {

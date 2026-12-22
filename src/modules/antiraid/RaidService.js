@@ -4,7 +4,11 @@ const config = require('../../config');
 const GuildSettingsService = require('../../services/GuildSettingsService');
 const AuditLogService = require('../../services/AuditLogService');
 const LockdownService = require('../lockdown/LockdownService');
+const { PermissionFlagsBits } = require('discord.js');
 const { targetProblem } = require('../moderation/ModerationService');
+const VerificationService = require('../verification/VerificationService');
+const QueueCardService = require('../verification/QueueCardService');
+const BoosterPassService = require('../boosters/BoosterPassService');
 
 /**
  * Antiraid: a wave of joins (N people in M seconds) is a raid. The bot closes the server with
@@ -162,7 +166,13 @@ class RaidService {
 
             const active = this.activeRaid(guild.id);
             if (active) {
-                const memberIds = active.memberIds.includes(member.id) ? active.memberIds : [...active.memberIds, member.id];
+                // Only a wave belongs to the raid: with the server closed every join is suspect; with it
+                // open, ordinary newcomers trickling in are not the raid (and don't keep it going)
+                const { lockdownState } = await GuildSettingsService.get(guild.id);
+                const surging = window.length >= Math.ceil(antiraid.joins / 2);
+                if (!lockdownState?.active && !surging) return { raid: null, triggered: false };
+                const incoming = surging ? window.map(entry => entry.userId) : [member.id];
+                const memberIds = [...new Set([...active.memberIds, ...incoming])];
                 let raid = await this.commit({ ...active, memberIds, lastJoinAt: at });
                 // Still pouring in and the server is open (Lockdown failed, or was lifted a while ago): close it again
                 if (full) raid = await this.relock(guild, antiraid, raid, now);
@@ -201,8 +211,12 @@ class RaidService {
 
     async start(guild, antiraid, window, at) {
         const settings = await GuildSettingsService.get(guild.id);
-        // A Lockdown somebody already turned on stays theirs: we neither take it over nor lift it
-        const lockdownByUs = antiraid.autoLockdown && !settings.lockdownState?.active ? await this.lock(guild) : false;
+        // A Lockdown somebody already turned on stays theirs: we neither take it over nor lift it.
+        // One we turned on for an earlier raid is still ours (so its auto-unlock still happens)
+        const state = settings.lockdownState;
+        const lockdownByUs = state?.active
+            ? state.actorId === SYSTEM_ACTOR.id
+            : (antiraid.autoLockdown ? await this.lock(guild) : false);
         const raid = await this.commit({
             id: crypto.randomUUID(),
             guildId: guild.id,
@@ -242,11 +256,26 @@ class RaidService {
         }
     }
 
-    /** During a raid, an account younger than youngKick.days is asked to come later and kicked */
-    async screenYoung(guild, member, raid, now = Date.now()) {
-        if (!raid || member.user?.bot) return 'skipped';
-        const { antiraid } = await GuildSettingsService.get(guild.id);
+    /** Never restricted by Antiraid: bots, boosters and their accounts, moderators */
+    isProtected(guild, member, settings) {
+        if (member.user?.bot || member.premiumSince) return true;
+        if (settings.boosterRoleId && member.roles?.cache?.has(settings.boosterRoleId)) return true;
+        if (BoosterPassService.has(guild.id, member.id)) return true;
+        return Boolean(member.permissions?.has(PermissionFlagsBits.ManageMessages));
+    }
+
+    /**
+     * During a raid, an account younger than youngKick.days is asked to come later and kicked.
+     * @param {{ requireWaiting?: boolean }} options requireWaiting — someone who joined earlier:
+     *   only while they still wait for the pass (a moderator may have let them in)
+     */
+    async screenYoung(guild, member, raid, now = Date.now(), { requireWaiting = false } = {}) {
+        if (!raid) return 'skipped';
+        const settings = await GuildSettingsService.get(guild.id);
+        const { antiraid } = settings;
         if (!antiraid.enabled || !antiraid.youngKick.enabled) return 'skipped';
+        if (this.isProtected(guild, member, settings)) return 'skipped';
+        if (requireWaiting && settings.unverifiedRoleId && !member.roles?.cache?.has(settings.unverifiedRoleId)) return 'skipped';
         const ageMs = now - member.user.createdTimestamp;
         if (!(ageMs < antiraid.youngKick.days * DAY_MS)) return 'skipped';
         await member.send(`Сервер «${guild.name}» временно закрыт для новых участников. Попробуйте зайти позже.`).catch(() => {});
@@ -280,7 +309,8 @@ class RaidService {
             && !member.user?.bot
             && !member.premiumSince
             && member.roles.cache.has(settings.unverifiedRoleId)
-            && !(settings.boosterRoleId && member.roles.cache.has(settings.boosterRoleId)));
+            && !(settings.boosterRoleId && member.roles.cache.has(settings.boosterRoleId))
+            && !BoosterPassService.has(member.guild?.id || settings.guildId, member.id));
     }
 
     /**
@@ -296,32 +326,57 @@ class RaidService {
             actorId: actor.id,
             exec: async hooks => {
                 const members = (await this.waveWaiting(guild, raidId)) || [];
-                const actorMember = guild.members.cache.get(actor.id) || await guild.members.fetch(actor.id).catch(() => null);
+                const needed = action === 'ban' ? PermissionFlagsBits.BanMembers : PermissionFlagsBits.KickMembers;
+                const queue = await VerificationService.getQueueSettings(guild.id);
                 hooks.onStart(members.length);
                 const done = [];
                 const failed = [];
-                const skip = (member, name, code) => {
-                    failed.push({ userId: member.id, name, code });
-                    hooks.onItem({ userId: member.id, name, code });
+                const fail = (userId, name, code) => {
+                    failed.push({ userId, name, code });
+                    hooks.onItem({ userId, name, code });
                 };
                 for (const listed of members) {
                     if (hooks.isCancelled()) break;
                     const name = listed.displayName || listed.user?.username || null;
+                    // The one who pressed: still allowed, every time (rights can be taken away mid-way)
+                    const actorMember = guild.members.cache.get(actor.id) || await guild.members.fetch(actor.id).catch(() => null);
+                    if (!actorMember?.permissions.has(needed)) {
+                        fail(listed.id, name, 'forbidden');
+                        break;
+                    }
                     // Checked again right before: a moderator may have let them in meanwhile
                     const member = guild.members.cache.get(listed.id);
-                    if (!this.stillWaiting(member, await GuildSettingsService.get(guild.id))) continue;
+                    const settings = await GuildSettingsService.get(guild.id);
+                    if (!this.stillWaiting(member, settings)) continue;
                     // The same ladder as a kick or ban by hand: not above the one who pressed
-                    const problem = actorMember ? targetProblem(guild, actorMember, member, action === 'ban' ? 'bannable' : 'kickable') : 'forbidden';
-                    if (problem) { skip(member, name, problem); continue; }
+                    const problem = targetProblem(guild, actorMember, member, action === 'ban' ? 'bannable' : 'kickable');
+                    if (problem) { fail(member.id, name, problem); continue; }
                     try {
-                        if (action === 'ban') await guild.members.ban(member.id, { reason, deleteMessageSeconds: 60 * 60 });
-                        else await member.kick(reason);
+                        const act = () => (action === 'ban'
+                            ? guild.members.ban(member.id, { reason, deleteMessageSeconds: 60 * 60 })
+                            : member.kick(reason));
+                        if (queue) {
+                            // Under the queue's own lock, and the card says kicked (the repeat-kick flag counts it)
+                            const result = await VerificationService.withQueuedMember(guild, member.id, queue, async card => {
+                                await act();
+                                const updated = await QueueCardService.upsert({
+                                    ...card, status: 'kicked', reason: 'Антирейд: волна рейда',
+                                    kickCount: (card.kickCount || 0) + 1, handledBy: actor.id, handledAt: new Date().toISOString()
+                                });
+                                await VerificationService.safeRender(guild, updated, null);
+                                return { ok: true };
+                            });
+                            if (!result.ok) {
+                                if (result.code !== 'already_handled' && result.code !== 'member_left') fail(member.id, name, result.code);
+                                continue;
+                            }
+                        } else {
+                            await act();
+                        }
                         done.push(member.id);
                         hooks.onItem({ userId: member.id, name });
                     } catch (error) {
-                        const code = error.code === 50013 ? 'bot_cannot' : 'failed';
-                        failed.push({ userId: member.id, name, code });
-                        hooks.onItem({ userId: member.id, name, code });
+                        fail(member.id, name, error.code === 50013 ? 'bot_cannot' : 'failed');
                     }
                 }
                 await AuditLogService.log({
