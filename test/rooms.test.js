@@ -678,11 +678,78 @@ async function rename() {
     assert.ok((await RoomService.rename(guild, room.id, creator, 'Третье', T0 + 10 * 60_000)).ok, 'free again after ten minutes');
 }
 
-const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince, emptyCloses, occupiedStays, manualDelete, restart, adminClose, listOpen, closeDeleteFails, unavailableGuild, kickOverwriteFails, botNeedsManageRolesOnServer, joinWriteFails, concurrentLoad, muteUnmute, mutedStaysMutedOnCode, kickClearsMute, muteFails, crownSkipsMuted, crownStatus, rename };
+const STATUS_BIT = 1n << 48n;
+
+async function statusPermission() {
+    reset();
+    const ctx = setup();
+    await enable(ctx.guild);
+    ctx.guild.members.me.permissions = { has: () => true };
+    await RoomService.create(ctx.guild, ctx.creator, {});
+    const botEntry = ctx.guild.channels.created[0].options.permissionOverwrites.find(entry => entry.id === 'bot');
+    assert.ok(botEntry.allow.includes(STATUS_BIT), 'the bot may set the status in its room');
+
+    reset();
+    const bare = setup();
+    await enable(bare.guild);
+    bare.guild.members.me.permissions = { has: flag => flag !== STATUS_BIT };
+    assert.ok((await RoomService.create(bare.guild, bare.creator, {})).ok, 'made without that permission too');
+    const plainEntry = bare.guild.channels.created[0].options.permissionOverwrites.find(entry => entry.id === 'bot');
+    assert.ok(!plainEntry.allow.includes(STATUS_BIT), 'no grant of a permission the bot lacks');
+}
+
+async function crownAfterEmpty() {
+    const { guild, creator, room, channel } = await roomWithFriends();
+    statuses.length = 0;
+    enter(guild, creator, channel.id, T0);
+    await RoomService.onVoiceState(guild, null, channel.id, CREATOR, T0);
+    assert.deepStrictEqual(statuses.at(-1), { channelId: channel.id, status: `👑 name-${CREATOR}` }, 'set again once someone is inside');
+    void room;
+}
+
+async function noSelfUnmute() {
+    const { guild, creator, friend, second, room, channel } = await roomWithFriends();
+    await RoomService.mute(guild, room.id, creator, FRIEND);
+    await RoomService.mute(guild, room.id, creator, SECOND);
+    enter(guild, friend, channel.id, T0);
+    await RoomService.onVoiceState(guild, null, channel.id, FRIEND, T0);
+    assert.strictEqual(current(guild, room).ownerId, CREATOR);
+    // Only muted people are left: one gets the crown, but it does not give the voice back
+    await RoomService.patch(guild, room.id, { ownerId: FRIEND });
+    assert.strictEqual((await RoomService.unmute(guild, room.id, friend, FRIEND)).code, 'cannot_unmute_self');
+    assert.ok(!speaks(channel, FRIEND));
+    void second;
+}
+
+async function muteUncached() {
+    const { guild, creator, room, channel } = await roomWithFriends();
+    const options = [];
+    const edit = channel.permissionOverwrites.edit;
+    channel.permissionOverwrites.edit = async (target, perms, opts) => { options.push(opts); return edit(target, perms, opts); };
+    try {
+        await RoomService.mute(guild, room.id, creator, FRIEND);
+        assert.strictEqual(options[0].type, 1, 'member overwrite named, so an uncached user works');
+    } finally {
+        channel.permissionOverwrites.edit = edit;
+    }
+}
+
+async function renameSurvivesRestart() {
+    const { guild, creator, room } = await roomWithFriends();
+    await RoomService.rename(guild, room.id, creator, 'Раз', T0);
+    await RoomService.rename(guild, room.id, creator, 'Два', T0 + 60_000);
+    RoomService.open.clear();
+    RoomService.loaded.clear();
+    RoomService.renames?.clear?.();
+    await RoomService.load(guild.id);
+    assert.strictEqual((await RoomService.rename(guild, room.id, creator, 'Три', T0 + 120_000)).code, 'rename_cooldown', 'the limit is kept across a restart');
+}
+
+const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince, emptyCloses, occupiedStays, manualDelete, restart, adminClose, listOpen, closeDeleteFails, unavailableGuild, kickOverwriteFails, botNeedsManageRolesOnServer, joinWriteFails, concurrentLoad, muteUnmute, mutedStaysMutedOnCode, kickClearsMute, muteFails, crownSkipsMuted, crownStatus, rename, statusPermission, crownAfterEmpty, noSelfUnmute, muteUncached, renameSurvivesRestart };
 
 if (require.main === module) {
     (async () => {
-        for (const [name, test] of Object.entries(tests)) {
+        for (const [name, test] of Object.entries(tests).filter(([name]) => !process.env.ONLY || process.env.ONLY.split(",").includes(name))) {
             try {
                 await test();
             } catch (error) {

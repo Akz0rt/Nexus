@@ -253,8 +253,13 @@ async function publish() {
     assert.strictEqual((await RoomService.describeCard(guild)).state, 'missing');
 }
 
+async function neutralFailure() {
+    assert.doesNotMatch(card.roomErrorText({ code: 'failed' }), /создать/, 'failed is used by rename, mute and kick too');
+}
+
 (async () => {
     try {
+        await neutralFailure();
         await publicCard();
         const created = await createFlow();
         await enterFlow(created);

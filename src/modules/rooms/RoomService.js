@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 const { CosmosClient } = require('@azure/cosmos');
-const { ChannelType, PermissionFlagsBits } = require('discord.js');
+const { ChannelType, OverwriteType, PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
 const AuditLogService = require('../../services/AuditLogService');
 const { UNSAFE_RE } = require('../games/SuggestionService');
@@ -35,6 +35,8 @@ const MARKDOWN_RE = /[*_~`|\\>#]/g;
 const RENAME_LIMIT = 2;
 const RENAME_WINDOW_MS = 10 * 60 * 1000;
 const MAX_STATUS = 500;
+// Set Voice Channel Status: not in this discord.js yet
+const SET_VOICE_STATUS = 1n << 48n;
 
 const ACCESS = { ViewChannel: true, Connect: true, Speak: true };
 /** Room access for this person: muted ones keep their seat but not their voice */
@@ -83,7 +85,6 @@ class RoomService {
         this.loading = new Map(); // guildId -> the load in flight
         this.attempts = new Map(); // guildId:userId -> [failure ms]
         this.queues = new Map();
-        this.renames = new Map(); // roomId -> [rename ms]
         this.EMPTY_MS = EMPTY_MS;
     }
 
@@ -269,7 +270,8 @@ class RoomService {
                 reason: `Приватная комната · ${member.user?.tag || member.id}`,
                 permissionOverwrites: [
                     { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect] },
-                    { id: me.id, allow: BOT_ALLOW },
+                    // The crown in the status needs this; granted only when the bot has it (Discord refuses more)
+                    { id: me.id, allow: me.permissions.has(SET_VOICE_STATUS) ? [...BOT_ALLOW, SET_VOICE_STATUS] : BOT_ALLOW },
                     { id: member.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.Speak] }
                 ]
             });
@@ -455,7 +457,7 @@ class RoomService {
     setVoice(guild, roomId, member, targetId, muted) {
         return this.ownerAction(guild, roomId, member, async room => {
             const mutedIds = room.mutedIds || [];
-            if (muted && targetId === member.id) return { ok: false, code: 'cannot_mute_self' };
+            if (targetId === member.id) return { ok: false, code: muted ? 'cannot_mute_self' : 'cannot_unmute_self' };
             if (!room.memberIds.includes(targetId)) return { ok: false, code: 'not_in_room' };
             if (muted && mutedIds.includes(targetId)) return { ok: false, code: 'already_muted' };
             if (!muted && !mutedIds.includes(targetId)) return { ok: false, code: 'not_muted' };
@@ -463,6 +465,7 @@ class RoomService {
             if (!channel) return { ok: false, code: 'room_not_found' };
             try {
                 await channel.permissionOverwrites.edit(targetId, { Speak: !muted }, {
+                    type: OverwriteType.Member,
                     reason: muted ? 'Заглушён в приватной комнате' : 'Голос возвращён в приватной комнате'
                 });
             } catch (error) {
@@ -492,7 +495,8 @@ class RoomService {
         return this.ownerAction(guild, roomId, member, async room => {
             const cleaned = cleanName(rawName);
             if (!cleaned) return { ok: false, code: 'invalid_name', field: 'name' };
-            const recent = (this.renames.get(room.id) || []).filter(at => now - at < RENAME_WINDOW_MS);
+            // Kept in the record: after a restart the limit still holds (else Discord's queue holds the lock)
+            const recent = (room.renamedAt || []).filter(at => now - at < RENAME_WINDOW_MS);
             if (recent.length >= RENAME_LIMIT) {
                 const retryMinutes = Math.max(1, Math.ceil((recent[0] + RENAME_WINDOW_MS - now) / 60000));
                 return { ok: false, code: 'rename_cooldown', retryMinutes };
@@ -506,8 +510,7 @@ class RoomService {
                 console.error('Rooms: renaming failed:', error.message || error);
                 return { ok: false, code: 'failed' };
             }
-            this.renames.set(room.id, [...recent, now]);
-            const next = await this.commit({ ...room, name });
+            const next = await this.commit({ ...room, name, renamedAt: [...recent, now] });
             await this.log(guild.id, 'room.renamed', member, 'discord', { roomId: room.id, channelId: room.channelId, name, previousName: room.name });
             await this.refreshControl(guild, next);
             return { ok: true, room: next };
@@ -572,10 +575,9 @@ class RoomService {
                 if (ownerLeft && inside.length) ownerId = this.pickOwner(guild, room) || ownerId;
                 if (emptySince === room.emptySince && ownerId === room.ownerId) return;
                 const next = await this.commit({ ...room, emptySince, ownerId });
-                if (ownerId !== room.ownerId) {
-                    await this.refreshControl(guild, next);
-                    await this.crown(guild, next);
-                }
+                if (ownerId !== room.ownerId) await this.refreshControl(guild, next);
+                // Discord drops the status of an empty voice channel: set it again when people come back
+                if (ownerId !== room.ownerId || (room.emptySince && !emptySince)) await this.crown(guild, next);
             });
         }
     }
@@ -605,7 +607,6 @@ class RoomService {
             const closed = { ...room, status: 'closed', closedAt: new Date().toISOString(), closeReason: reason, ttl: CLOSED_TTL_SECONDS };
             await this.writeDoc(closed);
             this.forget(room);
-            this.renames.delete(room.id);
             await this.log(guild.id, 'room.closed', actor, source, { roomId: room.id, channelId: room.channelId, name: room.name, reason });
             return { ok: true };
         });

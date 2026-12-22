@@ -155,7 +155,7 @@ function buildMutePicker(guild, room) {
 
 /** For the owner: whose voice to give back */
 function buildUnmutePicker(guild, room) {
-    const muted = (room.mutedIds || []).filter(id => room.memberIds.includes(id));
+    const muted = (room.mutedIds || []).filter(id => id !== room.ownerId && room.memberIds.includes(id));
     if (muted.length === 0) return reply('Никто не заглушён.');
     return picker(guild, `room:unmuted:${room.id}`, 'Кому вернуть голос', 'Выберите, кому вернуть голос.', muted);
 }
@@ -180,12 +180,13 @@ const ERRORS = {
     invalid_name: () => 'Название — до 40 символов, без ссылок и упоминаний.',
     invalid_limit: () => 'Мест — целое число от 2 до 99 (или оставьте пустым).',
     bot_cannot_create: () => 'Боту не хватает прав в категории приватных комнат (управление каналами и правами). Сообщите администратору.',
-    failed: () => 'Не получилось создать комнату — попробуйте ещё раз.',
+    failed: () => 'Не получилось — Discord не ответил как надо. Попробуйте ещё раз.',
     bad_code: () => 'Неверный код — проверьте его у того, кто вас позвал.',
     too_many_attempts: result => `Слишком много неверных кодов — подождите ${result.retryMinutes || 1} мин.`,
     room_not_found: () => 'Этой комнаты больше нет.',
     not_owner: () => 'Это может только главный комнаты (👑 на карточке).',
     cannot_mute_self: () => 'Себя заглушить нельзя — выключите микрофон.',
+    cannot_unmute_self: () => 'Вернуть голос себе нельзя — попросите другого главного или администратора.',
     already_muted: () => 'Он уже заглушён.',
     not_muted: () => 'Он и так может говорить.',
     bot_cannot_mute: () => 'Боту не хватает прав, чтобы заглушить в этой комнате. Сообщите администратору.',
