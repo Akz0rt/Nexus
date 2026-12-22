@@ -66,6 +66,13 @@ export const ACTION_LABELS = {
     'game.settings_updated': 'Срок сборов /play изменён',
     'game.suggestion_approved': 'Предложение игры одобрено',
     'game.suggestion_rejected': 'Предложение игры отклонено',
+    'room.created': 'Приватная комната создана',
+    'room.joined': 'Вход в приватную комнату по коду',
+    'room.code_changed': 'Код приватной комнаты сменён',
+    'room.kicked': 'Убран из приватной комнаты',
+    'room.closed': 'Приватная комната закрыта',
+    'room.settings_updated': 'Настройки приватных комнат изменены',
+    'room.card_published': 'Карточка приватных комнат опубликована',
     'birthday.set': 'День рождения указан',
     'birthday.deleted': 'День рождения удалён',
     'birthday.congratulated': 'Поздравлен вручную',
@@ -253,6 +260,7 @@ export const FAILURE_LABELS = {
     member_not_found: 'нет на сервере',
     bot_cannot: 'боту не хватает прав',
     dm_closed: 'закрыты ЛС',
+    room_private: 'приватная комната — без кода нельзя',
     failed: 'ошибка Discord'
 };
 

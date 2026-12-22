@@ -42,6 +42,7 @@ function createV2Router({ hub = new SseHub().attach() } = {}) {
     guildRouter.use('/members', require('./routes/members'));
     guildRouter.use('/moderation', require('./routes/moderation'));
     guildRouter.use('/voice', require('./routes/voice'));
+    guildRouter.use('/rooms', require('./routes/rooms'));
     guildRouter.use('/roles', require('./routes/roles'));
     guildRouter.use('/overview', require('./routes/overview'));
     guildRouter.use('/stats', require('./routes/stats'));

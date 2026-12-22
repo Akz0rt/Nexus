@@ -6,6 +6,7 @@ import Avatar from './Avatar.jsx';
 import ChannelPicker from './ChannelPicker.jsx';
 import SplitDialog from './SplitDialog.jsx';
 import SquadsPanel from './SquadsPanel.jsx';
+import RoomsPanel from './RoomsPanel.jsx';
 import PunishDialog from './PunishDialog.jsx';
 import OverflowMenu from './OverflowMenu.jsx';
 import FilterMenu from './FilterMenu.jsx';
@@ -356,7 +357,7 @@ export default function VoiceView({ guildId, myId, revision, voiceRevision, focu
                                             className={`channel ${dropTarget === channel.id ? 'is-drop' : ''} ${channel.id === board.myChannelId ? 'is-mine' : ''}`}>
                                             <header className="channel-head">
                                                 <span className="channel-name">
-                                                    {channel.locked && <Lock label="Закрыт для всех" />}
+                                                    {(channel.locked || channel.privateRoom) && <Lock label={channel.privateRoom ? 'Приватная комната — вход по коду' : 'Закрыт для всех'} />}
                                                     {channel.name}
                                                     {channel.stage && <span className="muted small"> · сцена</span>}
                                                 </span>
@@ -391,7 +392,7 @@ export default function VoiceView({ guildId, myId, revision, voiceRevision, focu
                             <span className="muted">Пустые:</span>
                             {emptyChannels.map(channel => (
                                 <span key={channel.id} {...dropProps(channel)} className={`empty-chip ${dropTarget === channel.id ? 'is-drop' : ''}`}>
-                                    {channel.locked && <Lock label="Закрыт для всех" />}{channel.name}
+                                    {(channel.locked || channel.privateRoom) && <Lock label={channel.privateRoom ? 'Приватная комната — вход по коду' : 'Закрыт для всех'} />}{channel.name}
                                 </span>
                             ))}
                             <span className="muted small">— на них тоже можно перетаскивать</span>
@@ -399,6 +400,7 @@ export default function VoiceView({ guildId, myId, revision, voiceRevision, focu
                     )}
                 </div>
 
+                <div className="voice-side">
                 <SquadsPanel
                     guildId={guildId}
                     squads={squads}
@@ -411,6 +413,8 @@ export default function VoiceView({ guildId, myId, revision, voiceRevision, focu
                     onChanged={() => setReloadSquads(n => n + 1)}
                     toast={toast}
                 />
+                <RoomsPanel guildId={guildId} revision={revision} voiceRevision={voiceRevision} toast={toast} />
+                </div>
             </div>
 
             <SelectionBar floating escHint names={selectedTiles.map(tile => tile.displayName)} onClear={selection.clear}>

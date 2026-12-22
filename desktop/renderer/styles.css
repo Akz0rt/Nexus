@@ -856,6 +856,21 @@ body:has(.action-bar) .toasts, body:has(.selection-bar.is-floating) .toasts { bo
 .squad-members li { display: flex; align-items: center; gap: 8px; }
 .squad-members li span { flex: 1; }
 
+/* private rooms (beside the squads) */
+.voice-side { display: grid; gap: 22px; align-content: start; }
+.voice-side .squads { position: static; }
+.rooms-panel { display: grid; gap: 8px; }
+.rooms-panel h2 { font-size: 15px; }
+.rooms-panel h3 { margin: 6px 0 0; font-weight: 600; }
+.rooms-panel select { width: 100%; }
+.rooms-panel .field { display: grid; gap: 4px; }
+.rooms-card { display: grid; gap: 6px; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); }
+.rooms-card p { margin: 0; }
+.rooms-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.room-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); }
+.room-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.room-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* background tasks */
 .task-tray { position: fixed; right: 28px; bottom: 96px; z-index: 30; display: grid; gap: 8px; width: 360px; }
 .task {
@@ -907,6 +922,7 @@ body:has(.action-bar) .toasts, body:has(.selection-bar.is-floating) .toasts { bo
 @media (max-width: 1000px) {
     .voice-layout { grid-template-columns: 1fr; }
     .squads { position: static; }
+    .voice-side { position: static; }
     .split-grid { grid-template-columns: 1fr; }
 }
 
