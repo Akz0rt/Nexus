@@ -6,12 +6,10 @@ const SpamGuard = require('./SpamGuard');
 /** A join: count it toward a wave, then keep young accounts out while a raid is on */
 async function handleJoin(member) {
     const guild = member.guild;
-    const { raid, triggered } = await RaidService.onJoin(guild, member);
+    const { raid, added = [] } = await RaidService.onJoin(guild, member);
     if (!raid) return;
-    // The raid just started: the young ones among those already in came before anyone knew
-    const people = triggered
-        ? raid.memberIds.map(id => (id === member.id ? member : guild.members.cache.get(id))).filter(Boolean)
-        : [member];
+    // This one, and the others the wave just took in (they came before anyone knew)
+    const people = [member, ...added.filter(id => id !== member.id).map(id => guild.members.cache.get(id)).filter(Boolean)];
     for (const person of people) {
         await RaidService.screenYoung(guild, person, raid, Date.now(), { requireWaiting: person !== member });
     }

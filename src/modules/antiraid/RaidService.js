@@ -170,16 +170,19 @@ class RaidService {
                 // open, ordinary newcomers trickling in are not the raid (and don't keep it going)
                 const { lockdownState } = await GuildSettingsService.get(guild.id);
                 const surging = window.length >= Math.ceil(antiraid.joins / 2);
-                if (!lockdownState?.active && !surging) return { raid: null, triggered: false };
+                // Not part of the wave, but the raid is on: still screened (a young account stays out)
+                if (!lockdownState?.active && !surging) return { raid: active, triggered: false, added: [] };
                 const incoming = surging ? window.map(entry => entry.userId) : [member.id];
-                const memberIds = [...new Set([...active.memberIds, ...incoming])];
+                const added = incoming.filter(id => !active.memberIds.includes(id));
+                const memberIds = [...active.memberIds, ...added];
                 let raid = await this.commit({ ...active, memberIds, lastJoinAt: at });
                 // Still pouring in and the server is open (Lockdown failed, or was lifted a while ago): close it again
                 if (full) raid = await this.relock(guild, antiraid, raid, now);
-                return { raid, triggered: false };
+                return { raid, triggered: false, added };
             }
             if (!full) return { raid: null, triggered: false };
-            return { raid: await this.start(guild, antiraid, window, at), triggered: true };
+            const raid = await this.start(guild, antiraid, window, at);
+            return { raid, triggered: true, added: raid.memberIds };
         });
     }
 
@@ -267,7 +270,8 @@ class RaidService {
     /**
      * During a raid, an account younger than youngKick.days is asked to come later and kicked.
      * @param {{ requireWaiting?: boolean }} options requireWaiting — someone who joined earlier:
-     *   only while they still wait for the pass (a moderator may have let them in)
+     *   skipped once a moderator let them in (they hold a gender role). A missing @unverified
+     *   proves nothing: it comes a moment after the join, or not at all on some servers
      */
     async screenYoung(guild, member, raid, now = Date.now(), { requireWaiting = false } = {}) {
         if (!raid) return 'skipped';
@@ -275,7 +279,8 @@ class RaidService {
         const { antiraid } = settings;
         if (!antiraid.enabled || !antiraid.youngKick.enabled) return 'skipped';
         if (this.isProtected(guild, member, settings)) return 'skipped';
-        if (requireWaiting && settings.unverifiedRoleId && !member.roles?.cache?.has(settings.unverifiedRoleId)) return 'skipped';
+        const letIn = [settings.maleRoleId, settings.femaleRoleId].filter(Boolean).some(id => member.roles?.cache?.has(id));
+        if (requireWaiting && letIn) return 'skipped';
         const ageMs = now - member.user.createdTimestamp;
         if (!(ageMs < antiraid.youngKick.days * DAY_MS)) return 'skipped';
         await member.send(`Сервер «${guild.name}» временно закрыт для новых участников. Попробуйте зайти позже.`).catch(() => {});
@@ -359,11 +364,16 @@ class RaidService {
                             // Under the queue's own lock, and the card says kicked (the repeat-kick flag counts it)
                             const result = await VerificationService.withQueuedMember(guild, member.id, queue, async card => {
                                 await act();
-                                const updated = await QueueCardService.upsert({
-                                    ...card, status: 'kicked', reason: 'Антирейд: волна рейда',
-                                    kickCount: (card.kickCount || 0) + 1, handledBy: actor.id, handledAt: new Date().toISOString()
-                                });
-                                await VerificationService.safeRender(guild, updated, null);
+                                // Done is done: a card that could not be written is only a log line
+                                try {
+                                    const updated = await QueueCardService.upsert({
+                                        ...card, status: 'kicked', reason: 'Антирейд: волна рейда',
+                                        kickCount: (card.kickCount || 0) + 1, handledBy: actor.id, handledAt: new Date().toISOString()
+                                    });
+                                    await VerificationService.safeRender(guild, updated, null);
+                                } catch (error) {
+                                    console.error(`Antiraid: queue card not updated for ${member.id}:`, error.message || error);
+                                }
                                 return { ok: true };
                             });
                             if (!result.ok) {

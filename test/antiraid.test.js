@@ -468,7 +468,9 @@ async function approvedInWaveNotKicked() {
     const UNV = '500000000000000001';
     const guild = setup({ antiraid: { joins: 3, youngKick: { enabled: true, days: 7 } } });
     settingsOf(guild).unverifiedRoleId = UNV;
+    settingsOf(guild).femaleRoleId = '500000000000000003';
     const early = newcomer(guild, { ageDays: 1 }); // young, but a moderator already let them in
+    early.roles.cache.set('500000000000000003', { id: '500000000000000003' });
     const others = [newcomer(guild), newcomer(guild)];
     others.forEach(m => m.roles.cache.set(UNV, { id: UNV }));
     for (const member of [early, ...others]) {
@@ -509,7 +511,38 @@ async function secondRaidUnderOurLockdown() {
     assert.strictEqual(settingsOf(guild).lockdownState.active, false, 'auto-unlock still happens');
 }
 
+async function youngScreenedOnOpenServer() {
+    reset();
+    const antiraidModule = require('../src/modules/antiraid');
+    const guild = setup({ antiraid: { autoLockdown: false, youngKick: { enabled: true, days: 7 } } });
+    await joinMany(guild, 10, T0);
+    const young = newcomer(guild, { ageDays: 1 });
+    young.guild = guild;
+    await antiraidModule.handleJoin(young); // a single join while the raid is on: not the wave, still screened
+    assert.ok(young.kicked, 'a young account during a raid is kept out even if the server is open');
+}
+
+async function noUnverifiedRoleStillScreened() {
+    reset();
+    const antiraidModule = require('../src/modules/antiraid');
+    const guild = setup({ antiraid: { joins: 3, youngKick: { enabled: true, days: 7 } } });
+    settingsOf(guild).unverifiedRoleId = '500000000000000001';
+    settingsOf(guild).maleRoleId = '500000000000000002';
+    // The queue role came late (or is not handed out here): no role yet is not «let in»
+    const early = newcomer(guild, { ageDays: 1 });
+    const approved = newcomer(guild, { ageDays: 1 });
+    approved.roles.cache.set('500000000000000002', { id: '500000000000000002' });
+    const last = newcomer(guild);
+    for (const member of [early, approved, last]) {
+        member.guild = guild;
+        await antiraidModule.handleJoin(member);
+    }
+    assert.ok(early.kicked, 'no @unverified yet: still screened');
+    assert.strictEqual(approved.kicked, null, 'given the gender role: let in, left alone');
+}
+
 const tests = {
+    youngScreenedOnOpenServer, noUnverifiedRoleStillScreened,
     boostersAndModsNeverKicked, approvedInWaveNotKicked, openServerTrickleEnds, secondRaidUnderOurLockdown,
     wiring, settingsDefaults, detectsWave, sameUserOnce, slowJoinsNoRaid, botsNotCounted, disabledDoesNothing, customThreshold,
     noAutoLockdown, humanLockdownKept, appendsDuringRaid, endsAfterQuiet, autoUnlock, noUnlockOfLaterHumanLockdown,

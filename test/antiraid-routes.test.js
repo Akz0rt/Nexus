@@ -205,6 +205,20 @@ const RAID = {
         await TaskService.get(res.body.task.id).promise;
         assert.ok(guild.members.cache.has(second[1].id), 'no kicks after the permission is gone');
 
+        // The card could not be written: the kick still happened and counts as done
+        const third = Object.assign(makeMember(guild, '300000000000000021', { roleIds: [UNVERIFIED] }), { kickable: true });
+        third.kick = async () => { guild.members.cache.delete(third.id); };
+        await RaidService.writeDoc({ ...RAID, id: 'raid-3', memberIds: [third.id], startedAt: '2026-12-22T13:00:00.000Z' });
+        RaidService.reset();
+        kicker.permissions = { has: flag => flag === PermissionFlagsBits.KickMembers };
+        const upsert = QueueCardService.upsert;
+        QueueCardService.upsert = async () => { throw new Error('Cosmos down'); };
+        logged.length = 0;
+        res = await call('POST', '/raids/raid-3/purge', { action: 'kick' });
+        await TaskService.get(res.body.task.id).promise;
+        QueueCardService.upsert = upsert;
+        assert.deepStrictEqual({ ...logged.find(e => e.action === 'antiraid.wave_purged').details }, { raidId: 'raid-3', action: 'kick', done: 1, failed: 0 });
+
         // A malformed body is a 400, not a crash
         session = { userId: ADMIN, username: 'admin' };
         assert.strictEqual((await call('PUT', '/settings', { youngKick: 'yes' })).status, 400);
