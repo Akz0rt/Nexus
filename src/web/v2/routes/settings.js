@@ -113,7 +113,10 @@ function sanitize(guild, body, current) {
         const lockdown = { ...current.lockdown };
         if ('lockdownChannelIds' in body) {
             if (!Array.isArray(body.lockdownChannelIds)) return fail('lockdownChannelIds', 'channel_not_found');
-            const ids = [...new Set(body.lockdownChannelIds.map(String))];
+            // A saved start channel deleted in Discord since is dropped quietly: it must not block the save
+            const exists = id => TEXT_TYPES.has(guild.channels.cache.get(id)?.type);
+            const ids = [...new Set(body.lockdownChannelIds.map(String))]
+                .filter(id => exists(id) || !current.lockdown.channelIds.includes(id));
             if (ids.length > MAX_LOCKDOWN_CHANNELS) return fail('lockdownChannelIds', 'too_many_channels');
             if (ids.some(id => !TEXT_TYPES.has(guild.channels.cache.get(id)?.type))) return fail('lockdownChannelIds', 'channel_not_found');
             lockdown.channelIds = ids;

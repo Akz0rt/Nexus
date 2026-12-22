@@ -117,6 +117,15 @@ async function api() {
         assert.strictEqual(saved.body.values.slowmodeSeconds, 60);
         assert.strictEqual(doc.unverifiedRoleId, UNV, 'other settings untouched');
         assert.strictEqual(logged.at(-1).action, 'settings.updated');
+        // A start channel deleted in Discord: it can't block the next save, and is dropped
+        const GONE = '999999999999999991';
+        doc = { ...doc, lockdown: { ...doc.lockdown, channelIds: [QUEUE, GONE] } };
+        const cleaned = await call('PATCH', '/settings', { lockdownChannelIds: [QUEUE, GONE], slowmodeSeconds: 30 });
+        assert.strictEqual(cleaned.status, 200, JSON.stringify(cleaned.body));
+        assert.deepStrictEqual(cleaned.body.values.lockdownChannelIds, [QUEUE], 'the deleted channel is gone from the list');
+        // A channel that never was saved is still refused
+        const unknown = await call('PATCH', '/settings', { lockdownChannelIds: [QUEUE, '999999999999999992'] });
+        assert.deepStrictEqual([unknown.status, unknown.body.error], [400, 'channel_not_found']);
         const refused = await call('PATCH', '/settings', { slowmodeSeconds: 7 });
         assert.deepStrictEqual([refused.status, refused.body.error, refused.body.field], [400, 'invalid_slowmode', 'slowmodeSeconds']);
     } finally {

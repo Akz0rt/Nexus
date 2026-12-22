@@ -295,6 +295,10 @@ function LockdownSection({ guildId, values, options, onSaved, toast }) {
     const { busy, error, save } = useSave(guildId, onSaved, toast);
     const chosen = new Set(draft.lockdownChannelIds);
     const toggle = id => set('lockdownChannelIds', chosen.has(id) ? draft.lockdownChannelIds.filter(x => x !== id) : [...draft.lockdownChannelIds, id]);
+    // Saved channels deleted in Discord since: listed so the mark can be taken off
+    const existing = new Set(options.textChannels.map(channel => channel.id));
+    const deleted = [...new Set([...values.lockdownChannelIds, ...draft.lockdownChannelIds])].filter(id => !existing.has(id));
+    const liveCount = draft.lockdownChannelIds.filter(id => existing.has(id)).length;
     return (
         <div className="settings-form">
             <p className="muted small">Lockdown ставит инвайты на паузу и включает slowmode в стартовых каналах. Снятие возвращает всё как было. Включают его кнопкой в шапке.</p>
@@ -304,8 +308,16 @@ function LockdownSection({ guildId, values, options, onSaved, toast }) {
                     {options.slowmodeChoices.map(s => <option key={s} value={s}>{slowmodeLabel(s)}</option>)}
                 </select>
             </label>
-            <h3>Стартовые каналы · {chosen.size}</h3>
+            <h3>Стартовые каналы · {liveCount}</h3>
             <ul className="check-list channel-checks">
+                {deleted.map(id => (
+                    <li key={id} className="is-deleted">
+                        <label className="check">
+                            <input type="checkbox" checked={chosen.has(id)} onChange={() => toggle(id)} />
+                            <span>Канал удалён</span> <span className="muted small">{id}</span>
+                        </label>
+                    </li>
+                ))}
                 {options.textChannels.map(channel => (
                     <li key={channel.id}>
                         <label className="check">
