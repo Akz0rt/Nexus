@@ -4,7 +4,27 @@ const { ChannelType, Collection, PermissionFlagsBits } = require('discord.js');
 
 const ALL = () => true;
 
-function makeChannel(guild, { id, name, parentId = null, position = 0, type = ChannelType.GuildVoice, connect = ALL }) {
+const FLAG_NAMES = Object.fromEntries(Object.entries(PermissionFlagsBits).map(([name, bit]) => [String(bit), name]));
+let sequence = 0;
+
+/** An overwrite as discord.js keeps it: allow / deny with has(flag). */
+function overwrite(id, allowNames, denyNames) {
+    const allow = new Set(allowNames);
+    const deny = new Set(denyNames);
+    return {
+        id,
+        allowed: allow,
+        denied: deny,
+        allow: { has: flag => allow.has(FLAG_NAMES[String(flag)]) },
+        deny: { has: flag => deny.has(FLAG_NAMES[String(flag)]) }
+    };
+}
+
+/**
+ * @param {{ perms?: (memberId: string, flag: bigint) => boolean }} options perms, when given,
+ *   decides every permissionsFor answer (connect is then ignored)
+ */
+function makeChannel(guild, { id, name, parentId = null, position = 0, type = ChannelType.GuildVoice, connect = ALL, perms = null, userLimit = 0 }) {
     const channel = {
         id,
         name,
@@ -13,20 +33,57 @@ function makeChannel(guild, { id, name, parentId = null, position = 0, type = Ch
         parentId,
         parent: parentId ? guild.channels.cache.get(parentId) : null,
         rawPosition: position,
-        userLimit: 0,
+        userLimit,
         members: new Collection(),
         edits: [],
         overwriteEdits: [],
+        sent: [],
+        deleted: false,
+        failSend: null,
         permissionOverwrites: {
             cache: new Collection(),
-            edit: async (role, options) => {
+            edit: async (target, options) => {
+                const targetId = typeof target === 'string' ? target : target.id;
                 channel.overwriteEdits.push(options);
-                const deny = options.Connect === false;
-                channel.permissionOverwrites.cache.set(role.id, { deny: { has: flag => deny && flag === PermissionFlagsBits.Connect } });
+                const names = value => Object.keys(options).filter(key => options[key] === value);
+                channel.permissionOverwrites.cache.set(targetId, overwrite(targetId, names(true), names(false)));
+            },
+            delete: async target => {
+                channel.permissionOverwrites.cache.delete(typeof target === 'string' ? target : target.id);
             }
         },
-        // connect(memberId) decides Connect for that member; everything else is allowed
-        permissionsFor: member => ({ has: flag => flag !== PermissionFlagsBits.Connect || connect(member.id) }),
+        // perms(memberId, flag) when given; else connect(memberId) decides Connect and everything else is allowed
+        permissionsFor: member => ({
+            has: flag => (perms ? perms(member.id, flag) : flag !== PermissionFlagsBits.Connect || connect(member.id))
+        }),
+        messages: {
+            fetch: async messageId => {
+                const message = channel.sent.find(m => m.id === messageId && !m.deleted);
+                if (!message) throw Object.assign(new Error('Unknown Message'), { code: 10008 });
+                return message;
+            },
+            delete: async messageId => {
+                const message = channel.sent.find(m => m.id === messageId);
+                if (message) message.deleted = true;
+            }
+        },
+        send: async payload => {
+            if (channel.failSend) throw channel.failSend;
+            const message = {
+                id: `msg-${++sequence}`,
+                payload,
+                edits: [],
+                deleted: false,
+                edit: async next => { message.edits.push(next); message.payload = next; return message; },
+                delete: async () => { message.deleted = true; }
+            };
+            channel.sent.push(message);
+            return message;
+        },
+        delete: async () => {
+            channel.deleted = true;
+            guild.channels.cache.delete(id);
+        },
         edit: async patch => {
             channel.edits.push(patch);
             if (patch.name) channel.name = patch.name;
@@ -102,7 +159,28 @@ function makeGuild({ ownerId = 'owner' } = {}) {
         name: 'Тестовый',
         ownerId,
         memberCount: 0,
-        channels: { cache: new Collection() },
+        channels: {
+            cache: new Collection(),
+            created: [],
+            failCreate: null,
+            // As discord.js: { name, type, parent, userLimit, permissionOverwrites: [{ id, allow: [flag], deny: [flag] }] }
+            create: async options => {
+                if (guild.channels.failCreate) throw guild.channels.failCreate;
+                const channel = makeChannel(guild, {
+                    id: `700000000000${String(++sequence).padStart(6, '0')}`,
+                    name: options.name,
+                    type: options.type,
+                    parentId: options.parent || null,
+                    userLimit: options.userLimit || 0
+                });
+                for (const entry of options.permissionOverwrites || []) {
+                    const names = list => (list || []).map(flag => FLAG_NAMES[String(flag)]);
+                    channel.permissionOverwrites.cache.set(entry.id, overwrite(entry.id, names(entry.allow), names(entry.deny)));
+                }
+                guild.channels.created.push({ options, channel });
+                return channel;
+            }
+        },
         roles: { cache: new Collection(), everyone: { id: '900000000000000009' } },
         members: {
             cache: new Collection(),

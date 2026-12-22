@@ -22,7 +22,8 @@ const MOD = '200000000000000007';
 const TEXT = '600000000000000001';
 const VOICE = '600000000000000002';
 const VAL = '500000000000000001';
-const T0 = Date.parse('2026-12-21T18:00:00Z');
+// Near the real clock: toggleJoin checks the card against Date.now()
+const T0 = Math.floor(Date.now() / 60_000) * 60_000;
 
 // ---- in-memory calls with etags ----
 const calls = new Map();

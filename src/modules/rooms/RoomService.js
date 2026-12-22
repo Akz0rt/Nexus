@@ -1,0 +1,341 @@
+const crypto = require('node:crypto');
+const { CosmosClient } = require('@azure/cosmos');
+const { ChannelType, PermissionFlagsBits } = require('discord.js');
+const config = require('../../config');
+const AuditLogService = require('../../services/AuditLogService');
+const { UNSAFE_RE } = require('../games/SuggestionService');
+const { buildControlMessage } = require('./card');
+
+/**
+ * Private voice rooms «на вечер»: a member creates a voice channel hidden from everyone,
+ * friends get in by a code, the room disappears once it has been empty for a while.
+ * One container per bot (`private_rooms`, partition /guildId): rooms, the server settings
+ * (id 'settings') and the public card (id 'card'). Open rooms are also kept in memory so
+ * the voice tick and moves can ask about a channel without a database call.
+ */
+const CONTAINER = 'private_rooms';
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_LENGTH = 6;
+const ATTEMPT_LIMIT = 3;
+const ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
+const EMPTY_MS = 5 * 60 * 1000;
+const CLOSED_TTL_SECONDS = 7 * 24 * 60 * 60;
+const MAX_NAME = 40;
+const MIN_LIMIT = 2;
+const MAX_LIMIT = 99;
+const MAX_CHANNEL_NAME = 100;
+const MISSING_PERMISSIONS = 50013;
+const MISSING_ACCESS = 50001;
+const MARKDOWN_RE = /[*_~`|\\>#]/g;
+
+const ACCESS = { ViewChannel: true, Connect: true, Speak: true };
+const BOT_ALLOW = [
+    PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.MoveMembers, PermissionFlagsBits.SendMessages
+];
+const BOT_NEEDS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles, ...BOT_ALLOW];
+
+/** '' for no name, the cleaned name, or null when it is not allowed */
+function cleanName(value) {
+    const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    if (text.length > MAX_NAME || UNSAFE_RE.test(text)) return null;
+    const plain = text.replace(MARKDOWN_RE, '').trim();
+    return plain || null;
+}
+
+/** 0 for no limit, the limit, or null when it is not a whole number 2–99 */
+function cleanLimit(value) {
+    const text = String(value ?? '').trim();
+    if (!text) return 0;
+    if (!/^\d+$/.test(text)) return null;
+    const limit = Number(text);
+    return limit >= MIN_LIMIT && limit <= MAX_LIMIT ? limit : null;
+}
+
+function normalizeCode(value) {
+    return String(value ?? '').replace(/\s+/g, '').toUpperCase();
+}
+
+function humansIn(channel) {
+    return channel ? [...channel.members.values()].filter(member => !member.user?.bot) : [];
+}
+
+class RoomService {
+    constructor() {
+        this.client = null;
+        this.container = null;
+        this.initialized = false;
+        this.open = new Map(); // guildId -> Map(roomId -> room)
+        this.loaded = new Set();
+        this.attempts = new Map(); // guildId:userId -> [failure ms]
+        this.queues = new Map();
+        this.EMPTY_MS = EMPTY_MS;
+    }
+
+    // --- Storage (tests replace these) --------------------------------------------
+
+    async initialize() {
+        if (this.initialized) return;
+        this.client = new CosmosClient({ endpoint: config.cosmosEndpoint, key: config.cosmosKey });
+        const database = this.client.database(config.cosmosDbName);
+        // defaultTtl -1: nothing expires unless the document says so (closed rooms do)
+        await database.containers.createIfNotExists({ id: CONTAINER, partitionKey: { paths: ['/guildId'] }, defaultTtl: -1 });
+        this.container = database.container(CONTAINER);
+        this.initialized = true;
+    }
+
+    async readDoc(guildId, id) {
+        await this.initialize();
+        try {
+            const { resource } = await this.container.item(String(id), guildId).read();
+            return resource || null;
+        } catch (error) {
+            if (error.code === 404) return null;
+            throw error;
+        }
+    }
+
+    async writeDoc(doc) {
+        await this.initialize();
+        const clean = { ...doc };
+        for (const field of ['_rid', '_self', '_etag', '_attachments', '_ts']) delete clean[field];
+        await this.container.items.upsert(clean);
+        return doc;
+    }
+
+    async queryOpen(guildId) {
+        await this.initialize();
+        const { resources } = await this.container.items.query({
+            query: "SELECT * FROM c WHERE c.guildId = @guildId AND c.kind = 'room' AND c.status = 'open'",
+            parameters: [{ name: '@guildId', value: guildId }]
+        }, { partitionKey: guildId }).fetchAll();
+        return resources;
+    }
+
+    // --- Open rooms in memory -------------------------------------------------------
+
+    async load(guildId) {
+        const rooms = await this.queryOpen(guildId);
+        this.open.set(guildId, new Map(rooms.map(room => [room.id, room])));
+        this.loaded.add(guildId);
+    }
+
+    async ensureLoaded(guildId) {
+        if (!this.loaded.has(guildId)) await this.load(guildId);
+    }
+
+    roomsOf(guildId) {
+        return this.open.get(guildId) || new Map();
+    }
+
+    remember(room) {
+        if (!this.open.has(room.guildId)) this.open.set(room.guildId, new Map());
+        this.open.get(room.guildId).set(room.id, room);
+    }
+
+    forget(room) {
+        this.open.get(room.guildId)?.delete(room.id);
+    }
+
+    roomByChannel(guildId, channelId) {
+        for (const room of this.roomsOf(guildId).values()) {
+            if (room.channelId === channelId) return room;
+        }
+        return null;
+    }
+
+    isPrivateRoom(guildId, channelId) {
+        return Boolean(this.roomByChannel(guildId, channelId));
+    }
+
+    /** true / false for a private room, null when the channel is not one */
+    hasAccess(guildId, channelId, userId) {
+        const room = this.roomByChannel(guildId, channelId);
+        return room ? room.memberIds.includes(userId) : null;
+    }
+
+    /** One room's changes (and one member's creation) run one after another */
+    serial(key, task) {
+        const run = (this.queues.get(key) || Promise.resolve()).then(task, task);
+        const tail = run.catch(() => {});
+        this.queues.set(key, tail);
+        tail.then(() => { if (this.queues.get(key) === tail) this.queues.delete(key); });
+        return run;
+    }
+
+    async log(guildId, action, actor, source, details) {
+        await AuditLogService.log({
+            guildId, action, actorId: actor?.id || null, actorTag: actor?.user?.tag || actor?.tag || null, source, details
+        });
+    }
+
+    // --- Settings -----------------------------------------------------------------
+
+    async getSettings(guildId) {
+        const doc = await this.readDoc(guildId, 'settings');
+        return { enabled: Boolean(doc?.enabled), categoryId: doc?.categoryId || null };
+    }
+
+    /** The panel user, if they may manage channels */
+    async fetchActor(guild, actor) {
+        const member = guild.members.cache.get(actor.id) || await guild.members.fetch(actor.id).catch(() => null);
+        return member?.permissions.has(PermissionFlagsBits.ManageChannels) ? member : null;
+    }
+
+    async saveSettings(guild, body, actor, source) {
+        if (!await this.fetchActor(guild, actor)) return { ok: false, code: 'forbidden' };
+        const categoryId = body.categoryId ? String(body.categoryId) : null;
+        if (categoryId && guild.channels.cache.get(categoryId)?.type !== ChannelType.GuildCategory) {
+            return { ok: false, code: 'category_not_found' };
+        }
+        const settings = { enabled: Boolean(body.enabled), categoryId };
+        await this.writeDoc({ id: 'settings', guildId: guild.id, kind: 'settings', ...settings, updatedBy: actor.id, updatedAt: new Date().toISOString() });
+        await this.log(guild.id, 'room.settings_updated', actor, source, settings);
+        return { ok: true, settings };
+    }
+
+    // --- Codes ----------------------------------------------------------------------
+
+    generateCode(taken, random = Math.random) {
+        for (;;) {
+            let code = '';
+            for (let i = 0; i < CODE_LENGTH; i++) code += ALPHABET[Math.floor(random() * ALPHABET.length)];
+            if (!taken.has(code)) return code;
+        }
+    }
+
+    takenCodes(guildId) {
+        return new Set([...this.roomsOf(guildId).values()].map(room => room.code));
+    }
+
+    // --- Create -----------------------------------------------------------------------
+
+    /** @returns {{ ok: true, room } | { ok: false, code, room? }} */
+    create(guild, member, options = {}) {
+        return this.serial(`create:${guild.id}:${member.id}`, () => this.createNow(guild, member, options));
+    }
+
+    async createNow(guild, member, { name, limit } = {}) {
+        const settings = await this.getSettings(guild.id);
+        if (!settings.enabled) return { ok: false, code: 'rooms_disabled' };
+        const category = settings.categoryId ? guild.channels.cache.get(settings.categoryId) : null;
+        if (category?.type !== ChannelType.GuildCategory) return { ok: false, code: 'category_missing' };
+        await this.ensureLoaded(guild.id);
+        const existing = [...this.roomsOf(guild.id).values()].find(room => room.createdBy === member.id);
+        if (existing) return { ok: false, code: 'already_has_room', room: existing };
+
+        const cleanedName = cleanName(name);
+        if (cleanedName === null) return { ok: false, code: 'invalid_name', field: 'name' };
+        const userLimit = cleanLimit(limit);
+        if (userLimit === null) return { ok: false, code: 'invalid_limit', field: 'limit' };
+        const me = guild.members.me;
+        const perms = me && category.permissionsFor(me);
+        if (!perms || !BOT_NEEDS.every(flag => perms.has(flag))) return { ok: false, code: 'bot_cannot_create' };
+
+        const channelName = `🔒 ${cleanedName || `Комната ${member.displayName}`}`.slice(0, MAX_CHANNEL_NAME);
+        let channel;
+        try {
+            channel = await guild.channels.create({
+                name: channelName,
+                type: ChannelType.GuildVoice,
+                parent: category.id,
+                userLimit: userLimit || undefined,
+                reason: `Приватная комната · ${member.user?.tag || member.id}`,
+                permissionOverwrites: [
+                    { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect] },
+                    { id: me.id, allow: BOT_ALLOW },
+                    { id: member.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.Speak] }
+                ]
+            });
+        } catch (error) {
+            if (error.code === MISSING_PERMISSIONS || error.code === MISSING_ACCESS) return { ok: false, code: 'bot_cannot_create' };
+            throw error;
+        }
+
+        const now = new Date().toISOString();
+        const room = {
+            id: crypto.randomUUID(),
+            guildId: guild.id,
+            kind: 'room',
+            channelId: channel.id,
+            name: channel.name,
+            code: this.generateCode(this.takenCodes(guild.id)),
+            createdBy: member.id,
+            ownerId: member.id,
+            memberIds: [member.id],
+            userLimit,
+            createdAt: now,
+            emptySince: now,
+            status: 'open',
+            controlMessageId: null
+        };
+        // Nothing half-made: without the control card or the record the channel goes again
+        try {
+            const message = await channel.send(buildControlMessage(guild, room));
+            room.controlMessageId = message.id;
+            await this.writeDoc(room);
+        } catch (error) {
+            console.error('Rooms: creating a room failed, removing the channel:', error.message || error);
+            await channel.delete('Приватная комната не создалась').catch(() => {});
+            return { ok: false, code: 'failed' };
+        }
+        this.remember(room);
+        await this.log(guild.id, 'room.created', member, 'discord', { roomId: room.id, channelId: channel.id, name: channel.name, userLimit });
+        return { ok: true, room };
+    }
+
+    // --- Join by code -----------------------------------------------------------------
+
+    failuresOf(key, now) {
+        const recent = (this.attempts.get(key) || []).filter(at => now - at < ATTEMPT_WINDOW_MS);
+        if (recent.length) this.attempts.set(key, recent);
+        else this.attempts.delete(key);
+        return recent;
+    }
+
+    findByCode(guildId, code) {
+        for (const room of this.roomsOf(guildId).values()) {
+            if (room.code === code) return room;
+        }
+        return null;
+    }
+
+    /** @returns {{ ok: true, room, already } | { ok: false, code, retryMinutes? }} */
+    async join(guild, member, rawCode, now = Date.now()) {
+        const settings = await this.getSettings(guild.id);
+        if (!settings.enabled) return { ok: false, code: 'rooms_disabled' };
+        await this.ensureLoaded(guild.id);
+        const key = `${guild.id}:${member.id}`;
+        const failures = this.failuresOf(key, now);
+        if (failures.length >= ATTEMPT_LIMIT) {
+            const retryMinutes = Math.max(1, Math.ceil((failures[0] + ATTEMPT_WINDOW_MS - now) / 60000));
+            return { ok: false, code: 'too_many_attempts', retryMinutes };
+        }
+        const code = normalizeCode(rawCode);
+        const found = this.findByCode(guild.id, code);
+        const fail = () => {
+            this.attempts.set(key, [...failures, now]);
+            return { ok: false, code: 'bad_code' };
+        };
+        if (!found) return fail();
+
+        return this.serial(`room:${found.id}`, async () => {
+            const room = this.roomsOf(guild.id).get(found.id);
+            // The code may have changed (or the room closed) while we waited
+            if (!room || room.code !== code) return fail();
+            if (room.memberIds.includes(member.id)) return { ok: true, room, already: true };
+            const channel = guild.channels.cache.get(room.channelId);
+            if (!channel) return fail();
+            await channel.permissionOverwrites.edit(member.id, ACCESS, { reason: 'Вход в приватную комнату по коду' });
+            const next = { ...room, memberIds: [...room.memberIds, member.id] };
+            await this.writeDoc(next);
+            this.remember(next);
+            await this.log(guild.id, 'room.joined', member, 'discord', { roomId: room.id, channelId: room.channelId });
+            return { ok: true, room: next, already: false };
+        });
+    }
+}
+
+module.exports = new RoomService();
+module.exports.helpers = { cleanName, cleanLimit, normalizeCode, humansIn, ALPHABET, ATTEMPT_LIMIT, ATTEMPT_WINDOW_MS };

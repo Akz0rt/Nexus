@@ -220,3 +220,4 @@ class SuggestionService {
 
 module.exports = new SuggestionService();
 module.exports.MAX_ICON_BYTES = MAX_ICON_BYTES;
+module.exports.UNSAFE_RE = UNSAFE_RE;
