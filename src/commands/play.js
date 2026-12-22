@@ -1,6 +1,7 @@
 const { ChannelType, InteractionContextType, MessageFlags, SlashCommandBuilder } = require('discord.js');
 const GameService = require('../modules/games/GameService');
 const GameCallService = require('../modules/games/GameCallService');
+const RoomService = require('../modules/rooms/RoomService');
 const { gameLabel, stamp } = require('../modules/games/card');
 const { matchGames, normalize } = require('../modules/games/search');
 
@@ -78,7 +79,11 @@ module.exports = {
         if (!game) return reply('Такой игры нет — выберите из подсказок.');
 
         const member = interaction.member?.roles?.cache ? interaction.member : await guild.members.fetch(interaction.user.id);
-        const voiceChannelId = interaction.options.getChannel('голос')?.id || member.voice?.channelId || null;
+        // The caller's own channel, unless it is a private room (the public card must not point there)
+        const ownChannelId = member.voice?.channelId && !RoomService.isPrivateRoom(interaction.guild.id, member.voice.channelId)
+            ? member.voice.channelId
+            : null;
+        const voiceChannelId = interaction.options.getChannel('голос')?.id || ownChannelId || null;
         const result = await GameCallService.start(guild, interaction.channel, member, game, {
             comment: interaction.options.getString('комментарий') || '',
             voiceChannelId

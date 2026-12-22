@@ -27,13 +27,17 @@ const MAX_LIMIT = 99;
 const MAX_CHANNEL_NAME = 100;
 const MISSING_PERMISSIONS = 50013;
 const MISSING_ACCESS = 50001;
+const UNKNOWN_CHANNEL = 10003;
+const UNKNOWN_OVERWRITE = 10009;
 const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 const MARKDOWN_RE = /[*_~`|\\>#]/g;
 
 const ACCESS = { ViewChannel: true, Connect: true, Speak: true };
 const BOT_ALLOW = [
     PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.ManageChannels,
-    PermissionFlagsBits.MoveMembers, PermissionFlagsBits.SendMessages
+    PermissionFlagsBits.MoveMembers, PermissionFlagsBits.SendMessages,
+    // To find its control card again and redraw it with a new code
+    PermissionFlagsBits.ReadMessageHistory
 ];
 const BOT_NEEDS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles, ...BOT_ALLOW];
 
@@ -70,6 +74,7 @@ class RoomService {
         this.initialized = false;
         this.open = new Map(); // guildId -> Map(roomId -> room)
         this.loaded = new Set();
+        this.loading = new Map(); // guildId -> the load in flight
         this.attempts = new Map(); // guildId:userId -> [failure ms]
         this.queues = new Map();
         this.EMPTY_MS = EMPTY_MS;
@@ -117,10 +122,16 @@ class RoomService {
 
     // --- Open rooms in memory -------------------------------------------------------
 
-    async load(guildId) {
-        const rooms = await this.queryOpen(guildId);
-        this.open.set(guildId, new Map(rooms.map(room => [room.id, room])));
-        this.loaded.add(guildId);
+    /** Read open rooms into memory; overlapping loads share one query (a late one can't overwrite newer state) */
+    load(guildId) {
+        if (this.loading.has(guildId)) return this.loading.get(guildId);
+        const run = (async () => {
+            const rooms = await this.queryOpen(guildId);
+            this.open.set(guildId, new Map(rooms.map(room => [room.id, room])));
+            this.loaded.add(guildId);
+        })().finally(() => this.loading.delete(guildId));
+        this.loading.set(guildId, run);
+        return run;
     }
 
     async ensureLoaded(guildId) {
@@ -234,7 +245,11 @@ class RoomService {
         if (userLimit === null) return { ok: false, code: 'invalid_limit', field: 'limit' };
         const me = guild.members.me;
         const perms = me && category.permissionsFor(me);
-        if (!perms || !BOT_NEEDS.every(flag => perms.has(flag))) return { ok: false, code: 'bot_cannot_create' };
+        // The room does not sync with the category, so Manage Roles must come from the server roles
+        // (or every join and kick would fail later)
+        if (!perms || !BOT_NEEDS.every(flag => perms.has(flag)) || !me.permissions.has(PermissionFlagsBits.ManageRoles)) {
+            return { ok: false, code: 'bot_cannot_create' };
+        }
 
         const channelName = `🔒 ${cleanedName || `Комната ${member.displayName}`}`.slice(0, MAX_CHANNEL_NAME);
         let channel;
@@ -327,12 +342,23 @@ class RoomService {
             const room = this.roomsOf(guild.id).get(found.id);
             // The code may have changed (or the room closed) while we waited
             if (!room || room.code !== code) return fail();
-            if (room.memberIds.includes(member.id)) return { ok: true, room, already: true };
             const channel = guild.channels.cache.get(room.channelId);
             if (!channel) return fail();
-            await channel.permissionOverwrites.edit(member.id, ACCESS, { reason: 'Вход в приватную комнату по коду' });
+            const reason = 'Вход в приватную комнату по коду';
+            if (room.memberIds.includes(member.id)) {
+                // Cheap and idempotent: brings access back if the overwrite went missing
+                await channel.permissionOverwrites.edit(member.id, ACCESS, { reason });
+                return { ok: true, room, already: true };
+            }
+            await channel.permissionOverwrites.edit(member.id, ACCESS, { reason });
             const next = { ...room, memberIds: [...room.memberIds, member.id] };
-            await this.writeDoc(next);
+            try {
+                await this.writeDoc(next);
+            } catch (error) {
+                // No access the record doesn't know about (the owner couldn't see or remove it)
+                await channel.permissionOverwrites.delete(member.id, 'Вход не сохранился').catch(() => {});
+                throw error;
+            }
             this.remember(next);
             await this.log(guild.id, 'room.joined', member, 'discord', { roomId: room.id, channelId: room.channelId });
             await this.refreshControl(guild, next);
@@ -391,8 +417,15 @@ class RoomService {
             if (targetId === member.id) return { ok: false, code: 'cannot_kick_self' };
             if (!room.memberIds.includes(targetId)) return { ok: false, code: 'not_in_room' };
             const channel = guild.channels.cache.get(room.channelId);
-            await channel?.permissionOverwrites.delete(targetId, 'Убран из приватной комнаты').catch(error =>
-                console.error('Rooms: removing access failed:', error.message || error));
+            try {
+                await channel?.permissionOverwrites.delete(targetId, 'Убран из приватной комнаты');
+            } catch (error) {
+                // Access not taken away: say so and keep them listed, so the owner can try again
+                if (error.code !== UNKNOWN_OVERWRITE) {
+                    console.error('Rooms: removing access failed:', error.message || error);
+                    return { ok: false, code: 'failed' };
+                }
+            }
             const target = guild.members.cache.get(targetId);
             if (target?.voice?.channelId === room.channelId) {
                 await target.voice.disconnect('Убран из приватной комнаты').catch(() => {});
@@ -463,8 +496,15 @@ class RoomService {
             if (!room) return { ok: false, code: 'room_not_found' };
             if (reason !== 'deleted') {
                 const channel = guild.channels.cache.get(room.channelId);
-                await channel?.delete(reason === 'empty' ? 'Приватная комната пустая' : 'Приватная комната закрыта').catch(error =>
-                    console.error('Rooms: deleting the channel failed:', error.message || error));
+                try {
+                    await channel?.delete(reason === 'empty' ? 'Приватная комната пустая' : 'Приватная комната закрыта');
+                } catch (error) {
+                    // Still there: keep managing it (the next sweep tries again) — no hidden orphan channel
+                    if (error.code !== UNKNOWN_CHANNEL) {
+                        console.error('Rooms: deleting the channel failed:', error.message || error);
+                        return { ok: false, code: 'failed' };
+                    }
+                }
             }
             const closed = { ...room, status: 'closed', closedAt: new Date().toISOString(), closeReason: reason, ttl: CLOSED_TTL_SECONDS };
             await this.writeDoc(closed);
@@ -482,6 +522,8 @@ class RoomService {
 
     /** The minute check: missing channels, rooms empty for EMPTY_MS (also after a restart) */
     async sweep(guild, now = Date.now()) {
+        // During a Discord outage the guild comes without channels: that is not «all deleted»
+        if (guild.available === false) return;
         await this.ensureLoaded(guild.id);
         for (const room of [...this.roomsOf(guild.id).values()]) {
             const channel = guild.channels.cache.get(room.channelId);

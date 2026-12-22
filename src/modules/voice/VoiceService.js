@@ -312,6 +312,7 @@ class VoiceService {
                 && other.type === ChannelType.GuildVoice
                 && other.parentId === channel.parentId
                 && other.members.size === 0
+                && this.roomAccess?.(guild.id, other.id, null) == null // never a private room
                 && other.permissionsFor(actorMember)?.has(PermissionFlagsBits.Connect)
                 && this.botHas(guild, PermissionFlagsBits.Connect, other))
             .sort((a, b) => a.rawPosition - b.rawPosition)

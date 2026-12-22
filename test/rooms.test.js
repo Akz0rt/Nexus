@@ -83,7 +83,7 @@ async function creates() {
     const own = channel.permissionOverwrites.cache.get(CREATOR);
     for (const flag of ['ViewChannel', 'Connect', 'Speak']) assert.ok(own.allow.has(PermissionFlagsBits[flag]), `creator may ${flag}`);
     const bot = channel.permissionOverwrites.cache.get('bot');
-    for (const flag of ['ViewChannel', 'Connect', 'ManageChannels', 'MoveMembers', 'SendMessages']) assert.ok(bot.allow.has(PermissionFlagsBits[flag]), `bot may ${flag}`);
+    for (const flag of ['ViewChannel', 'Connect', 'ManageChannels', 'MoveMembers', 'SendMessages', 'ReadMessageHistory']) assert.ok(bot.allow.has(PermissionFlagsBits[flag]), `bot may ${flag}`);
     assert.match(room.code, /^[A-HJ-NP-Z2-9]{6}$/);
     assert.deepStrictEqual(room.memberIds, [CREATOR]);
     assert.strictEqual(room.ownerId, CREATOR);
@@ -464,7 +464,102 @@ async function listOpen() {
     }]);
 }
 
-const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince, emptyCloses, occupiedStays, manualDelete, restart, adminClose, listOpen };
+// ---- review fixes ----
+async function closeDeleteFails() {
+    const { guild, creator, room, channel } = await roomWithFriends();
+    const manager = makeMember(guild, '200000000000000009', { perms: flag => flag === PermissionFlagsBits.ManageChannels });
+    channel.delete = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    const result = await RoomService.adminClose(guild, room.id, manager, 'panel');
+    assert.strictEqual(result.code, 'failed', 'the panel hears it did not work');
+    assert.ok(RoomService.isPrivateRoom(guild.id, room.channelId), 'still managed: retried by the next sweep');
+    assert.strictEqual(docs.get(key(guild.id, room.id)).status, 'open');
+    await RoomService.sweep(guild, Date.parse(room.createdAt) + 10 * 60_000);
+    assert.ok(RoomService.isPrivateRoom(guild.id, room.channelId), 'a failing sweep keeps it too');
+    // The channel turns out to be gone already: that counts as closed
+    channel.delete = async () => { throw Object.assign(new Error('Unknown Channel'), { code: 10003 }); };
+    assert.ok((await RoomService.adminClose(guild, room.id, manager, 'panel')).ok);
+    assert.strictEqual(RoomService.isPrivateRoom(guild.id, room.channelId), false);
+    assert.strictEqual(creator.id, CREATOR);
+}
+
+async function unavailableGuild() {
+    const { guild, room } = await roomWithFriends();
+    guild.available = false;
+    const saved = guild.channels.cache;
+    guild.channels.cache = new (saved.constructor)(); // an outage: Discord sent no channels
+    await RoomService.sweep(guild, Date.now() + 60 * 60_000);
+    guild.channels.cache = saved;
+    guild.available = true;
+    assert.ok(RoomService.isPrivateRoom(guild.id, room.channelId), 'not closed as deleted during an outage');
+    assert.strictEqual(docs.get(key(guild.id, room.id)).status, 'open');
+}
+
+async function kickOverwriteFails() {
+    const { guild, creator, room, channel } = await roomWithFriends();
+    channel.permissionOverwrites.delete = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    const result = await RoomService.kick(guild, room.id, creator, FRIEND);
+    assert.strictEqual(result.code, 'failed');
+    assert.ok(current(guild, room).memberIds.includes(FRIEND), 'still listed, so the owner can retry');
+    assert.strictEqual(current(guild, room).code, room.code);
+    // Already without an overwrite: the kick goes through
+    channel.permissionOverwrites.delete = async () => { throw Object.assign(new Error('Unknown Overwrite'), { code: 10009 }); };
+    assert.ok((await RoomService.kick(guild, room.id, creator, FRIEND)).ok);
+}
+
+async function botNeedsManageRolesOnServer() {
+    reset();
+    const { guild, creator } = setup();
+    await enable(guild);
+    // The category lets the bot do everything, but Manage Roles comes only from the category
+    guild.members.me.permissions = { has: flag => flag !== PermissionFlagsBits.ManageRoles };
+    try {
+        assert.strictEqual((await RoomService.create(guild, creator, {})).code, 'bot_cannot_create');
+        assert.strictEqual(guild.channels.created.length, 0);
+    } finally {
+        guild.members.me.permissions = { has: () => true };
+    }
+}
+
+async function joinWriteFails() {
+    reset();
+    const { guild, creator, friend } = setup();
+    await enable(guild);
+    const { room } = await RoomService.create(guild, creator, {});
+    const channel = guild.channels.cache.get(room.channelId);
+    const write = RoomService.writeDoc;
+    RoomService.writeDoc = async () => { throw new Error('Cosmos down'); };
+    await assert.rejects(RoomService.join(guild, friend, room.code, T0));
+    RoomService.writeDoc = write;
+    assert.ok(!channel.permissionOverwrites.cache.has(FRIEND), 'no Discord access without the record');
+    assert.ok(!current(guild, room).memberIds.includes(FRIEND));
+
+    // Listed but the overwrite went missing (removed by hand): joining again restores it
+    assert.ok((await RoomService.join(guild, friend, room.code, T0)).ok);
+    channel.permissionOverwrites.cache.delete(FRIEND);
+    const again = await RoomService.join(guild, friend, room.code, T0);
+    assert.ok(again.ok && again.already);
+    assert.ok(channel.permissionOverwrites.cache.get(FRIEND).allow.has(PermissionFlagsBits.Connect), 'access applied again');
+}
+
+async function concurrentLoad() {
+    reset();
+    const { guild } = setup();
+    const query = RoomService.queryOpen;
+    let queries = 0;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    RoomService.queryOpen = async guildId => { queries++; await gate; return query(guildId); };
+    try {
+        const both = Promise.all([RoomService.ensureLoaded(guild.id), RoomService.ensureLoaded(guild.id), RoomService.load(guild.id)]);
+        release();
+        await both;
+        assert.strictEqual(queries, 1, 'one query for loads that overlap');
+    } finally {
+        RoomService.queryOpen = query;
+    }
+}
+
+const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince, emptyCloses, occupiedStays, manualDelete, restart, adminClose, listOpen, closeDeleteFails, unavailableGuild, kickOverwriteFails, botNeedsManageRolesOnServer, joinWriteFails, concurrentLoad };
 
 if (require.main === module) {
     (async () => {

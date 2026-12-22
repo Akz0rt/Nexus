@@ -460,6 +460,26 @@ async function refusals() {
     assert.strictEqual(i.last().content, 'Такой игры нет — выберите из подсказок.', 'a game whose role is gone is not offered');
 }
 
+// Called from inside a private room: the public card must not point outsiders at it
+async function fromPrivateRoom() {
+    const RoomService = require('../src/modules/rooms/RoomService');
+    const ROOM = '600000000000000009';
+    guild.channels.cache.set(ROOM, { id: ROOM, name: '🔒 Рейд', type: ChannelType.GuildVoice, members: new Collection() });
+    const original = RoomService.isPrivateRoom;
+    RoomService.isPrivateRoom = (guildId, channelId) => channelId === ROOM;
+    try {
+        const kolya = member('200000000000000008', [CS]);
+        kolya.voice.channelId = ROOM;
+        const i = slash(kolya, { game: 'g-cs' });
+        await play.execute(i);
+        const call = [...calls.values()].at(-1).doc;
+        assert.strictEqual(call.gameId, 'g-cs');
+        assert.strictEqual(call.voiceChannelId, null, 'no link to a private room');
+    } finally {
+        RoomService.isPrivateRoom = original;
+    }
+}
+
 (async () => {
     assert.strictEqual(gamesModule.interactionPrefix, 'game');
     assert.ok(play.data.toJSON().options.find(o => o.name === 'игра').autocomplete);
@@ -471,6 +491,7 @@ async function refusals() {
     await buttons(call);
     await concurrentJoins();
     await refusals();
+    await fromPrivateRoom();
     console.log('game-interactions: ok');
 })().catch(error => {
     console.error(error);

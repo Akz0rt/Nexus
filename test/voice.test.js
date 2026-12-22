@@ -117,6 +117,13 @@ async function privateRooms() {
         const out = await VoiceService.move(guild, ['a'], 'blue', MOD, 'panel');
         assert.deepStrictEqual(out.done, ['a'], 'out of the room is fine');
         assert.match(describeBulk({ ok: true, done: [], failed: [{ userId: 'b', name: 'B', code: 'room_private' }] }, 'перенесены'), /без кода/);
+        // Splitting into teams never picks an empty private room
+        const lobby = guild.channels.cache.get('lobby');
+        const mod = guild.members.cache.get('mod');
+        VoiceService.roomAccess = null;
+        assert.ok(VoiceService.freeChannelsNear(guild, lobby, mod, 5).some(c => c.id === 'red'), 'red is empty now');
+        VoiceService.roomAccess = (guildId, channelId, userId) => (channelId === 'red' ? false : null);
+        assert.ok(!VoiceService.freeChannelsNear(guild, lobby, mod, 5).some(c => c.id === 'red'), 'private room is not a team room');
     } finally {
         VoiceService.roomAccess = null;
     }
