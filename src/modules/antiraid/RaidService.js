@@ -259,6 +259,63 @@ class RaidService {
         return 'kicked';
     }
 
+    // --- The wave ---------------------------------------------------------------------
+
+    /** Those of a wave still on the server and still waiting for the pass (never boosters' accounts) */
+    async waveWaiting(guild, raidId) {
+        await this.ensureLoaded(guild.id);
+        const raid = this.raidsOf(guild.id).find(r => r.id === raidId);
+        if (!raid) return null;
+        const settings = await GuildSettingsService.get(guild.id);
+        if (!settings.unverifiedRoleId) return [];
+        return raid.memberIds
+            .map(id => guild.members.cache.get(id))
+            .filter(member => member
+                && !member.user?.bot
+                && !member.premiumSince
+                && member.roles.cache.has(settings.unverifiedRoleId)
+                && !(settings.boosterRoleId && member.roles.cache.has(settings.boosterRoleId)));
+    }
+
+    /**
+     * A TaskService spec that kicks or bans everyone of the wave still waiting.
+     * @param {'kick'|'ban'} action
+     */
+    purgeSpec(guild, raidId, action, actor) {
+        const reason = `Антирейд: волна рейда · ${actor.tag || actor.id}`;
+        return {
+            guildId: guild.id,
+            kind: 'antiraid_purge',
+            title: action === 'ban' ? 'Бан волны рейда' : 'Кик волны рейда',
+            actorId: actor.id,
+            exec: async hooks => {
+                const members = (await this.waveWaiting(guild, raidId)) || [];
+                hooks.onStart(members.length);
+                const done = [];
+                const failed = [];
+                for (const member of members) {
+                    if (hooks.isCancelled()) break;
+                    const name = member.displayName || member.user?.username || null;
+                    try {
+                        if (action === 'ban') await guild.members.ban(member.id, { reason, deleteMessageSeconds: 60 * 60 });
+                        else await member.kick(reason);
+                        done.push(member.id);
+                        hooks.onItem({ userId: member.id, name });
+                    } catch (error) {
+                        const code = error.code === 50013 ? 'bot_cannot' : 'failed';
+                        failed.push({ userId: member.id, name, code });
+                        hooks.onItem({ userId: member.id, name, code });
+                    }
+                }
+                await AuditLogService.log({
+                    guildId: guild.id, action: 'antiraid.wave_purged', actorId: actor.id, actorTag: actor.tag || null,
+                    source: 'panel', targetIds: done, details: { raidId, action, done: done.length, failed: failed.length }
+                });
+                return { ok: true, done, failed };
+            }
+        };
+    }
+
     // --- Every minute -------------------------------------------------------------------
 
     /** Ends a raid after the quiet minutes; lifts our own Lockdown when the server asked for it */

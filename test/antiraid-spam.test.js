@@ -231,7 +231,7 @@ async function copiesAfterTrigger() {
 }
 
 async function disguisedInvites() {
-    for (const link of ['https://discord.com//invite/abc', 'discord%2Egg/abc', 'discord.gg\u200b/abc'.replace('\\u200b', '\u200b'), 'DISCORD.GG/abc', 'discord.com/invite/%61bc']) {
+    for (const link of ['https://discord.com//invite/abc', 'discord%2Egg/abc', 'discord.gg\u200b/abc'.replace('\\u200b', '\u200b'), 'DISCORD.GG/abc', 'discord\uFF0Egg/abc', 'ｄｉｓｃｏｒｄ.gg/abc', 'discord.com/invite/%61bc']) {
         reset();
         const newbie = person('1', { unverified: true });
         const msg = message(newbie, { content: `заходи ${link}` });

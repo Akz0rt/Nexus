@@ -47,6 +47,7 @@ function createV2Router({ hub = new SseHub().attach() } = {}) {
     guildRouter.use('/overview', require('./routes/overview'));
     guildRouter.use('/stats', require('./routes/stats'));
     guildRouter.use('/lockdown', require('./routes/lockdown'));
+    guildRouter.use('/antiraid', require('./routes/antiraid'));
     guildRouter.use('/reports', require('./routes/reports'));
     // Not /events: that path is the live stream
     guildRouter.use('/meetups', require('./routes/events'));

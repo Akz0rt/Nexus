@@ -24,7 +24,9 @@ const INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
 
 /** What a link really says: invisible characters out, %xx decoded, «//» collapsed, lower case */
 function unmask(text) {
+    // NFKC: full-width letters and dots («ｄｉｓｃｏｒｄ．gg») become plain ones
     return String(text || '')
+        .normalize('NFKC')
         .replace(INVISIBLE_RE, '')
         .replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
         .replace(/\\/g, '/')
