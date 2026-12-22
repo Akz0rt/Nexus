@@ -559,7 +559,126 @@ async function concurrentLoad() {
     }
 }
 
-const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince, emptyCloses, occupiedStays, manualDelete, restart, adminClose, listOpen, closeDeleteFails, unavailableGuild, kickOverwriteFails, botNeedsManageRolesOnServer, joinWriteFails, concurrentLoad };
+// ---- owner tools: mute, unmute, rename; the crown in the voice status ----
+const statuses = [];
+RoomService.pushVoiceStatus = async (guild, channelId, status) => { statuses.push({ channelId, status }); };
+
+const speaks = (channel, id) => !channel.permissionOverwrites.cache.get(id).deny.has(PermissionFlagsBits.Speak);
+
+async function muteUnmute() {
+    const { guild, creator, friend, room, channel } = await roomWithFriends();
+    const result = await RoomService.mute(guild, room.id, creator, FRIEND);
+    assert.ok(result.ok, JSON.stringify(result));
+    const own = channel.permissionOverwrites.cache.get(FRIEND);
+    assert.ok(own.deny.has(PermissionFlagsBits.Speak), 'cannot speak in the room');
+    assert.ok(own.allow.has(PermissionFlagsBits.ViewChannel) && own.allow.has(PermissionFlagsBits.Connect), 'still has access');
+    assert.strictEqual(friend.voice.serverMute, false, 'no server-wide mute');
+    assert.deepStrictEqual(current(guild, room).mutedIds, [FRIEND]);
+    assert.ok(logs.some(entry => entry.action === 'room.muted' && entry.details.targetId === FRIEND));
+    assert.match(JSON.stringify(channel.sent[0].payload.components[0].toJSON()), /заглушён 1/);
+    assert.strictEqual((await RoomService.mute(guild, room.id, creator, FRIEND)).code, 'already_muted');
+    assert.strictEqual((await RoomService.mute(guild, room.id, creator, CREATOR)).code, 'cannot_mute_self');
+    assert.strictEqual((await RoomService.mute(guild, room.id, creator, STRANGER)).code, 'not_in_room');
+    assert.strictEqual((await RoomService.mute(guild, room.id, friend, SECOND)).code, 'not_owner');
+
+    const back = await RoomService.unmute(guild, room.id, creator, FRIEND);
+    assert.ok(back.ok, JSON.stringify(back));
+    assert.ok(speaks(channel, FRIEND), 'can speak again');
+    assert.ok(channel.permissionOverwrites.cache.get(FRIEND).allow.has(PermissionFlagsBits.Speak));
+    assert.deepStrictEqual(current(guild, room).mutedIds, []);
+    assert.ok(logs.some(entry => entry.action === 'room.unmuted' && entry.details.targetId === FRIEND));
+    assert.strictEqual((await RoomService.unmute(guild, room.id, creator, FRIEND)).code, 'not_muted');
+    assert.strictEqual((await RoomService.unmute(guild, room.id, friend, FRIEND)).code, 'not_owner');
+}
+
+async function mutedStaysMutedOnCode() {
+    const { guild, creator, friend, room, channel } = await roomWithFriends();
+    await RoomService.mute(guild, room.id, creator, FRIEND);
+    const again = await RoomService.join(guild, friend, current(guild, room).code, T0);
+    assert.ok(again.ok && again.already);
+    assert.ok(!speaks(channel, FRIEND), 'entering the code again does not give the voice back');
+}
+
+async function kickClearsMute() {
+    const { guild, creator, room } = await roomWithFriends();
+    await RoomService.mute(guild, room.id, creator, FRIEND);
+    await RoomService.kick(guild, room.id, creator, FRIEND);
+    assert.deepStrictEqual(current(guild, room).mutedIds, []);
+}
+
+async function muteFails() {
+    const { guild, creator, room, channel } = await roomWithFriends();
+    const edit = channel.permissionOverwrites.edit;
+    channel.permissionOverwrites.edit = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    try {
+        assert.strictEqual((await RoomService.mute(guild, room.id, creator, FRIEND)).code, 'bot_cannot_mute');
+        assert.deepStrictEqual(current(guild, room).mutedIds || [], [], 'not marked muted');
+    } finally {
+        channel.permissionOverwrites.edit = edit;
+    }
+}
+
+async function crownSkipsMuted() {
+    const { guild, creator, friend, second, room, channel } = await roomWithFriends();
+    enter(guild, creator, channel.id, T0);
+    await RoomService.onVoiceState(guild, null, channel.id, CREATOR, T0);
+    enter(guild, second, channel.id, T0 + 60_000); // inside the longest, but muted
+    await RoomService.onVoiceState(guild, null, channel.id, SECOND, T0 + 60_000);
+    enter(guild, friend, channel.id, T0 + 120_000);
+    await RoomService.onVoiceState(guild, null, channel.id, FRIEND, T0 + 120_000);
+    await RoomService.mute(guild, room.id, creator, SECOND);
+    leave(guild, creator);
+    await RoomService.onVoiceState(guild, channel.id, null, CREATOR, T0 + 180_000);
+    assert.strictEqual(current(guild, room).ownerId, FRIEND, 'the muted one does not take the crown');
+}
+
+async function crownStatus() {
+    statuses.length = 0;
+    const { guild, creator, friend, second, room, channel } = await roomWithFriends();
+    assert.deepStrictEqual(statuses[0], { channelId: channel.id, status: `👑 name-${CREATOR}` }, 'set when the room is made');
+    enter(guild, creator, channel.id, T0);
+    await RoomService.onVoiceState(guild, null, channel.id, CREATOR, T0);
+    enter(guild, second, channel.id, T0 + 60_000);
+    await RoomService.onVoiceState(guild, null, channel.id, SECOND, T0 + 60_000);
+    leave(guild, creator);
+    await RoomService.onVoiceState(guild, channel.id, null, CREATOR, T0 + 120_000);
+    assert.deepStrictEqual(statuses.at(-1), { channelId: channel.id, status: `👑 name-${SECOND}` }, 'follows the crown');
+    assert.match(JSON.stringify(channel.sent[0].payload.components[0].toJSON()), new RegExp(`👑 Главный: <@${SECOND}>`));
+    void friend;
+
+    // The status is a nicety: a refusal does not stop a room from being made
+    reset();
+    const ctx = setup();
+    await enable(ctx.guild);
+    const push = RoomService.pushVoiceStatus;
+    RoomService.pushVoiceStatus = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    try {
+        assert.ok((await RoomService.create(ctx.guild, ctx.creator, {})).ok);
+    } finally {
+        RoomService.pushVoiceStatus = push;
+    }
+}
+
+async function rename() {
+    const { guild, creator, friend, room, channel } = await roomWithFriends();
+    const result = await RoomService.rename(guild, room.id, creator, '  Ночной рейд ', T0);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.strictEqual(channel.name, '🔒 Ночной рейд');
+    assert.strictEqual(current(guild, room).name, '🔒 Ночной рейд');
+    assert.ok(logs.some(entry => entry.action === 'room.renamed' && entry.details.name === '🔒 Ночной рейд'));
+    for (const name of ['', '   ', 'discord.gg/x', 'а'.repeat(41)]) {
+        assert.strictEqual((await RoomService.rename(guild, room.id, creator, name, T0)).code, 'invalid_name', `name ${name}`);
+    }
+    assert.strictEqual((await RoomService.rename(guild, room.id, friend, 'Моё', T0)).code, 'not_owner');
+    assert.ok((await RoomService.rename(guild, room.id, creator, 'Второе', T0 + 60_000)).ok);
+    const third = await RoomService.rename(guild, room.id, creator, 'Третье', T0 + 2 * 60_000);
+    assert.strictEqual(third.code, 'rename_cooldown', 'Discord allows two renames in ten minutes');
+    assert.strictEqual(third.retryMinutes, 8);
+    assert.strictEqual(channel.name, '🔒 Второе', 'nothing sent to Discord');
+    assert.ok((await RoomService.rename(guild, room.id, creator, 'Третье', T0 + 10 * 60_000)).ok, 'free again after ten minutes');
+}
+
+const tests = { disabled, creates, namedRoom, validation, oneRoom, doubleCreate, botCannot, halfMade, join, attempts, isolation, cache, codes, settings, changeCode, notOwner, kickRecodes, handOver, emptySince, emptyCloses, occupiedStays, manualDelete, restart, adminClose, listOpen, closeDeleteFails, unavailableGuild, kickOverwriteFails, botNeedsManageRolesOnServer, joinWriteFails, concurrentLoad, muteUnmute, mutedStaysMutedOnCode, kickClearsMute, muteFails, crownSkipsMuted, crownStatus, rename };
 
 if (require.main === module) {
     (async () => {

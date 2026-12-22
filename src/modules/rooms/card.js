@@ -24,17 +24,26 @@ function roomUrl(guildId, room) {
 /** The card in the room's chat: code, owner, who has access; buttons for the owner */
 function buildControlMessage(guild, room) {
     const count = room.memberIds.length;
+    const muted = (room.mutedIds || []).length;
     const container = new ContainerBuilder()
         .setAccentColor(BRAND)
         .addTextDisplayComponents(t => t.setContent([
             '### 🔒 Приватная комната',
             `Код входа: **${room.code}** — дайте его друзьям, вход через карточку «Приватные комнаты».`,
-            `Хозяин: <@${room.ownerId}> · доступ у ${count} ${plural(count, 'человека', 'человек', 'человек')}`,
+            [
+                `👑 Главный: <@${room.ownerId}>`,
+                `доступ у ${count} ${plural(count, 'человека', 'человек', 'человек')}`,
+                muted ? `🔇 заглушён ${muted}` : null
+            ].filter(Boolean).join(' · '),
+            '-# Кнопки ниже — для главного. Уйдёт из комнаты — корона перейдёт тому, кто сидит дольше всех.',
             '-# Пустая комната удаляется сама через 5 минут.'
         ].join('\n')))
         .addActionRowComponents(row => row.setComponents(
             new ButtonBuilder().setCustomId(`room:code:${room.id}`).setLabel('Сменить код').setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder().setCustomId(`room:kick:${room.id}`).setLabel('Убрать участника').setStyle(ButtonStyle.Secondary)
+            new ButtonBuilder().setCustomId(`room:rename:${room.id}`).setLabel('Переименовать').setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder().setCustomId(`room:mute:${room.id}`).setLabel('Заглушить').setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder().setCustomId(`room:unmute:${room.id}`).setLabel('Вернуть голос').setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder().setCustomId(`room:kick:${room.id}`).setLabel('Убрать').setStyle(ButtonStyle.Danger)
         ));
     return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
@@ -56,7 +65,7 @@ function buildRoomsCard() {
             new ButtonBuilder().setCustomId('room:create').setLabel('Создать комнату').setEmoji('🔒').setStyle(ButtonStyle.Primary),
             new ButtonBuilder().setCustomId('room:enter').setLabel('Войти по коду').setEmoji('🔑').setStyle(ButtonStyle.Secondary)
         ))
-        .addTextDisplayComponents(t => t.setContent('-# Хозяин комнаты может сменить код или убрать участника · то же командами /room create и /room join'));
+        .addTextDisplayComponents(t => t.setContent('-# Главный комнаты может сменить код, переименовать, заглушить или убрать участника · то же командами /room create и /room join'));
     return { flags: MessageFlags.IsComponentsV2, components: [container], allowedMentions: { parse: [] } };
 }
 
@@ -110,23 +119,58 @@ function buildJoinedReply(guild, room, already = false) {
     return reply(already ? 'Доступ открыт — он у вас уже был.' : 'Доступ открыт — заходите.', guild.id, room);
 }
 
-/** For the owner: whom to remove (everyone with access but the owner) */
-function buildKickPicker(guild, room) {
-    const others = room.memberIds.filter(id => id !== room.ownerId).slice(0, 25);
-    if (others.length === 0) return reply('Убирать некого — доступ только у вас.');
+/** An ephemeral list of people to pick one from */
+function picker(guild, customId, placeholder, content, ids) {
     const select = new StringSelectMenuBuilder()
-        .setCustomId(`room:kicked:${room.id}`)
-        .setPlaceholder('Кого убрать из комнаты')
-        .addOptions(others.map(id => {
+        .setCustomId(customId)
+        .setPlaceholder(placeholder)
+        .addOptions(ids.slice(0, 25).map(id => {
             const member = guild.members.cache.get(id);
             return { label: (member?.displayName || member?.user?.username || id).slice(0, 100), value: id };
         }));
     return {
-        content: 'Выберите, кого убрать. Он потеряет доступ и вылетит из канала, код сменится.',
+        content,
         components: [new ActionRowBuilder().addComponents(select)],
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] }
     };
+}
+
+/** For the owner: whom to remove (everyone with access but the owner) */
+function buildKickPicker(guild, room) {
+    const others = room.memberIds.filter(id => id !== room.ownerId);
+    if (others.length === 0) return reply('Убирать некого — доступ только у вас.');
+    return picker(guild, `room:kicked:${room.id}`, 'Кого убрать из комнаты',
+        'Выберите, кого убрать. Он потеряет доступ и вылетит из канала, код сменится.', others);
+}
+
+/** For the owner: whom to mute (with access, not the owner, not muted yet) */
+function buildMutePicker(guild, room) {
+    const muted = new Set(room.mutedIds || []);
+    const others = room.memberIds.filter(id => id !== room.ownerId && !muted.has(id));
+    if (others.length === 0) return reply('Глушить некого.');
+    return picker(guild, `room:muted:${room.id}`, 'Кого заглушить',
+        'Выберите, кого заглушить. Он останется в комнате, но не сможет говорить — только здесь, не на всём сервере.', others);
+}
+
+/** For the owner: whose voice to give back */
+function buildUnmutePicker(guild, room) {
+    const muted = (room.mutedIds || []).filter(id => room.memberIds.includes(id));
+    if (muted.length === 0) return reply('Никто не заглушён.');
+    return picker(guild, `room:unmuted:${room.id}`, 'Кому вернуть голос', 'Выберите, кому вернуть голос.', muted);
+}
+
+/** The owner's form for a new name (the current one filled in) */
+function buildRenameModal(room) {
+    const current = String(room.name || '').replace(/^🔒\s*/, '').slice(0, 40);
+    const input = new TextInputBuilder()
+        .setCustomId('name').setLabel('Новое название').setPlaceholder('Например: Ночной рейд')
+        .setStyle(TextInputStyle.Short).setMaxLength(40).setRequired(true);
+    if (current) input.setValue(current);
+    return new ModalBuilder()
+        .setCustomId(`room:renamed:${room.id}`)
+        .setTitle('Переименовать комнату')
+        .addComponents(new ActionRowBuilder().addComponents(input));
 }
 
 const ERRORS = {
@@ -140,7 +184,12 @@ const ERRORS = {
     bad_code: () => 'Неверный код — проверьте его у того, кто вас позвал.',
     too_many_attempts: result => `Слишком много неверных кодов — подождите ${result.retryMinutes || 1} мин.`,
     room_not_found: () => 'Этой комнаты больше нет.',
-    not_owner: () => 'Это может только хозяин комнаты.',
+    not_owner: () => 'Это может только главный комнаты (👑 на карточке).',
+    cannot_mute_self: () => 'Себя заглушить нельзя — выключите микрофон.',
+    already_muted: () => 'Он уже заглушён.',
+    not_muted: () => 'Он и так может говорить.',
+    bot_cannot_mute: () => 'Боту не хватает прав, чтобы заглушить в этой комнате. Сообщите администратору.',
+    rename_cooldown: result => `Discord разрешает переименовывать канал 2 раза за 10 минут — попробуйте через ${result.retryMinutes || 1} мин.`,
     not_in_room: () => 'У этого человека уже нет доступа.',
     cannot_kick_self: () => 'Себя убрать нельзя — просто выйдите из комнаты.'
 };
@@ -156,5 +205,6 @@ function buildErrorReply(guild, result) {
 
 module.exports = {
     BRAND, plural, roomUrl, reply, buildControlMessage, buildRoomsCard, buildCreateModal, buildEnterModal,
-    buildCreatedReply, buildJoinedReply, buildKickPicker, buildErrorReply, roomErrorText
+    buildCreatedReply, buildJoinedReply, buildKickPicker, buildMutePicker, buildUnmutePicker, buildRenameModal,
+    buildErrorReply, roomErrorText
 };

@@ -19,6 +19,7 @@ RoomService.initialize = async () => {};
 RoomService.readDoc = async (guildId, id) => (docs.has(key(guildId, id)) ? structuredClone(docs.get(key(guildId, id))) : null);
 RoomService.writeDoc = async doc => { docs.set(key(doc.guildId, doc.id), structuredClone(doc)); return doc; };
 RoomService.queryOpen = async guildId => [...docs.values()].filter(d => d.guildId === guildId && d.kind === 'room' && d.status === 'open');
+RoomService.pushVoiceStatus = async () => {};
 
 const CATEGORY = '800000000000000001';
 const TEXT = '800000000000000003';
@@ -142,13 +143,61 @@ async function enterFlow(created) {
 async function ownerButtons(created) {
     const stranger = interaction(friend, { customId: `room:code:${created.id}` });
     await roomsModule.handleInteraction(stranger);
-    assert.match(textOf(stranger.last()), /хозяин/);
+    assert.match(textOf(stranger.last()), /главный/);
 
     const recode = interaction(owner, { customId: `room:code:${created.id}` });
     await roomsModule.handleInteraction(recode);
     const fresh = RoomService.roomsOf(guild.id).get(created.id);
     assert.notStrictEqual(fresh.code, created.code);
     assert.match(textOf(recode.last()), new RegExp(fresh.code));
+
+    const control = guild.channels.cache.get(created.channelId).sent[0].payload;
+    assert.deepStrictEqual(buttonsOf(control).map(b => b.label), ['Сменить код', 'Переименовать', 'Заглушить', 'Вернуть голос', 'Убрать']);
+
+    const noneMuted = interaction(owner, { customId: `room:unmute:${created.id}` });
+    await roomsModule.handleInteraction(noneMuted);
+    assert.match(textOf(noneMuted.last()), /Никто не заглушён/);
+
+    const muteOpen = interaction(owner, { customId: `room:mute:${created.id}` });
+    await roomsModule.handleInteraction(muteOpen);
+    const muteSelect = nodesOf(muteOpen.last()).find(n => n.type === 3);
+    assert.strictEqual(muteSelect.custom_id, `room:muted:${created.id}`);
+    assert.deepStrictEqual(muteSelect.options.map(o => o.value), [FRIEND]);
+    const mute = interaction(owner, { customId: `room:muted:${created.id}`, values: [FRIEND] });
+    await roomsModule.handleInteraction(mute);
+    assert.match(textOf(mute.last()), /заглушён/);
+    assert.deepStrictEqual(RoomService.roomsOf(guild.id).get(created.id).mutedIds, [FRIEND]);
+
+    const muteNobody = interaction(owner, { customId: `room:mute:${created.id}` });
+    await roomsModule.handleInteraction(muteNobody);
+    assert.match(textOf(muteNobody.last()), /Глушить некого/);
+
+    const unmuteOpen = interaction(owner, { customId: `room:unmute:${created.id}` });
+    await roomsModule.handleInteraction(unmuteOpen);
+    const unmuteSelect = nodesOf(unmuteOpen.last()).find(n => n.type === 3);
+    assert.strictEqual(unmuteSelect.custom_id, `room:unmuted:${created.id}`);
+    assert.deepStrictEqual(unmuteSelect.options.map(o => o.value), [FRIEND]);
+    const unmute = interaction(owner, { customId: `room:unmuted:${created.id}`, values: [FRIEND] });
+    await roomsModule.handleInteraction(unmute);
+    assert.match(textOf(unmute.last()), /снова может говорить/);
+    assert.deepStrictEqual(RoomService.roomsOf(guild.id).get(created.id).mutedIds, []);
+
+    const strangerMute = interaction(friend, { customId: `room:mute:${created.id}` });
+    await roomsModule.handleInteraction(strangerMute);
+    assert.match(textOf(strangerMute.last()), /главный/);
+
+    const renameOpen = interaction(owner, { customId: `room:rename:${created.id}` });
+    await roomsModule.handleInteraction(renameOpen);
+    assert.strictEqual(renameOpen.log[0].kind, 'showModal', 'the form is the first answer');
+    assert.strictEqual(plain(renameOpen.log[0].payload).custom_id, `room:renamed:${created.id}`);
+    const renamed = interaction(owner, { customId: `room:renamed:${created.id}`, fields: { name: 'Ночная' } });
+    await roomsModule.handleInteraction(renamed);
+    assert.strictEqual(guild.channels.cache.get(created.channelId).name, '🔒 Ночная');
+    assert.match(textOf(renamed.last()), /Ночная/);
+    const renameStranger = interaction(friend, { customId: `room:renamed:${created.id}`, fields: { name: 'Чужая' } });
+    await roomsModule.handleInteraction(renameStranger);
+    assert.match(textOf(renameStranger.last()), /главный/);
+    assert.strictEqual(guild.channels.cache.get(created.channelId).name, '🔒 Ночная');
 
     const kickOpen = interaction(owner, { customId: `room:kick:${created.id}` });
     await roomsModule.handleInteraction(kickOpen);

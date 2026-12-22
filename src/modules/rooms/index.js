@@ -3,7 +3,8 @@ const { Events, MessageFlags } = require('discord.js');
 const RoomService = require('./RoomService');
 const VoiceService = require('../voice/VoiceService');
 const {
-    buildCreateModal, buildEnterModal, buildCreatedReply, buildJoinedReply, buildKickPicker, buildErrorReply, reply
+    buildCreateModal, buildEnterModal, buildCreatedReply, buildJoinedReply, buildKickPicker, buildMutePicker,
+    buildUnmutePicker, buildRenameModal, buildErrorReply, reply
 } = require('./card');
 
 async function memberOf(interaction) {
@@ -34,12 +35,52 @@ async function changeCode(interaction, roomId) {
         : buildErrorReply(interaction.guild, result));
 }
 
-async function openKickPicker(interaction, roomId) {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+/** The room, when the one who pressed holds its crown; else the refusal */
+function ownedRoom(interaction, roomId) {
     const room = RoomService.roomsOf(interaction.guild.id).get(roomId);
-    if (!room) return interaction.editReply(buildErrorReply(interaction.guild, { code: 'room_not_found' }));
-    if (room.ownerId !== interaction.user.id) return interaction.editReply(buildErrorReply(interaction.guild, { code: 'not_owner' }));
-    return interaction.editReply(buildKickPicker(interaction.guild, room));
+    if (!room) return { error: { code: 'room_not_found' } };
+    if (room.ownerId !== interaction.user.id) return { error: { code: 'not_owner' } };
+    return { room };
+}
+
+/** An owner's list (whom to kick / mute / unmute), answered only to them */
+async function openPicker(interaction, roomId, build) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const { room, error } = ownedRoom(interaction, roomId);
+    return interaction.editReply(room ? build(interaction.guild, room) : buildErrorReply(interaction.guild, error));
+}
+
+/** Mute or give the voice back to whoever was picked */
+async function setVoice(interaction, roomId, muted) {
+    await interaction.deferUpdate();
+    const targetId = interaction.values?.[0];
+    const member = await memberOf(interaction);
+    const result = muted
+        ? await RoomService.mute(interaction.guild, roomId, member, targetId)
+        : await RoomService.unmute(interaction.guild, roomId, member, targetId);
+    const name = interaction.guild.members.cache.get(targetId)?.displayName || 'Участник';
+    return interaction.editReply({
+        content: result.ok
+            ? (muted ? `${name} заглушён в этой комнате.` : `${name} снова может говорить.`)
+            : buildErrorReply(interaction.guild, result).content,
+        components: [],
+        allowedMentions: { parse: [] }
+    });
+}
+
+/** The rename form must be the first answer, so the owner check comes without a defer */
+async function openRename(interaction, roomId) {
+    const { room, error } = ownedRoom(interaction, roomId);
+    if (!room) return interaction.reply(buildErrorReply(interaction.guild, error));
+    return interaction.showModal(buildRenameModal(room));
+}
+
+async function rename(interaction, roomId) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const result = await RoomService.rename(interaction.guild, roomId, await memberOf(interaction), interaction.fields.getTextInputValue('name'));
+    return interaction.editReply(result.ok
+        ? reply(`Комната теперь называется **${result.room.name}**.`)
+        : buildErrorReply(interaction.guild, result));
 }
 
 async function kick(interaction, roomId) {
@@ -54,7 +95,8 @@ async function kick(interaction, roomId) {
     });
 }
 
-// room:create → form room:created | room:enter → form room:entered | room:code:<id> | room:kick:<id> → select room:kicked:<id>
+// room:create → form room:created | room:enter → form room:entered | room:code:<id>
+// room:kick|mute|unmute:<id> → select room:kicked|muted|unmuted:<id> | room:rename:<id> → form room:renamed:<id>
 async function handleInteraction(interaction) {
     if (!interaction.guild) return;
     const [, action, roomId] = String(interaction.customId).split(':');
@@ -73,7 +115,13 @@ async function handleInteraction(interaction) {
         return joinFor(interaction, interaction.fields.getTextInputValue('code'));
     }
     if (action === 'code' && roomId && interaction.isButton()) return changeCode(interaction, roomId);
-    if (action === 'kick' && roomId && interaction.isButton()) return openKickPicker(interaction, roomId);
+    if (action === 'kick' && roomId && interaction.isButton()) return openPicker(interaction, roomId, buildKickPicker);
+    if (action === 'mute' && roomId && interaction.isButton()) return openPicker(interaction, roomId, buildMutePicker);
+    if (action === 'unmute' && roomId && interaction.isButton()) return openPicker(interaction, roomId, buildUnmutePicker);
+    if (action === 'muted' && roomId && interaction.isStringSelectMenu()) return setVoice(interaction, roomId, true);
+    if (action === 'unmuted' && roomId && interaction.isStringSelectMenu()) return setVoice(interaction, roomId, false);
+    if (action === 'rename' && roomId && interaction.isButton()) return openRename(interaction, roomId);
+    if (action === 'renamed' && roomId && interaction.isModalSubmit()) return rename(interaction, roomId);
     if (action === 'kicked' && roomId && interaction.isStringSelectMenu()) return kick(interaction, roomId);
 }
 

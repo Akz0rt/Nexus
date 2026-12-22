@@ -45,8 +45,17 @@ function makeChannel(guild, { id, name, parentId = null, position = 0, type = Ch
             edit: async (target, options) => {
                 const targetId = typeof target === 'string' ? target : target.id;
                 channel.overwriteEdits.push(options);
-                const names = value => Object.keys(options).filter(key => options[key] === value);
-                channel.permissionOverwrites.cache.set(targetId, overwrite(targetId, names(true), names(false)));
+                // As Discord: the flags named change, the rest of the overwrite stays
+                const before = channel.permissionOverwrites.cache.get(targetId);
+                const allow = new Set(before?.allowed || []);
+                const deny = new Set(before?.denied || []);
+                for (const [name, value] of Object.entries(options)) {
+                    allow.delete(name);
+                    deny.delete(name);
+                    if (value === true) allow.add(name);
+                    if (value === false) deny.add(name);
+                }
+                channel.permissionOverwrites.cache.set(targetId, overwrite(targetId, [...allow], [...deny]));
             },
             delete: async target => {
                 channel.permissionOverwrites.cache.delete(typeof target === 'string' ? target : target.id);
