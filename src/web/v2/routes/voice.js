@@ -3,6 +3,7 @@ const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const VoiceService = require('../../../modules/voice/VoiceService');
 const SquadService = require('../../../modules/voice/SquadService');
 const { isVoice } = require('../../../modules/voice/VoiceService');
+const RoomService = require('../../../modules/rooms/RoomService');
 const { panelRoleFromPermissions } = require('../access');
 const { actorOf, sendResult } = require('../result');
 const { userRef } = require('../serialize');
@@ -68,16 +69,21 @@ function describeChannel(guild, channel) {
         stage: channel.type === ChannelType.GuildStageVoice,
         userLimit: channel.userLimit || 0,
         locked: Boolean(everyone?.deny.has(PermissionFlagsBits.Connect)),
+        privateRoom: RoomService.isPrivateRoom(guild.id, channel.id),
         members: [...channel.members.values()]
             .map(member => describeTile(guild, member))
             .sort((a, b) => a.displayName.localeCompare(b.displayName, 'ru'))
     };
 }
 
-/** Voice channels the viewer can see, grouped by category, in the server's own order. */
+/**
+ * Voice channels the viewer can see, grouped by category, in the server's own order.
+ * Private rooms are shown to every panel user (seen, not entered: moves refuse outsiders).
+ */
 function describeBoard(guild, viewer) {
     const voiceChannels = [...guild.channels.cache.values()]
-        .filter(channel => isVoice(channel) && channel.permissionsFor(viewer)?.has(PermissionFlagsBits.ViewChannel))
+        .filter(channel => isVoice(channel) && (channel.permissionsFor(viewer)?.has(PermissionFlagsBits.ViewChannel)
+            || RoomService.isPrivateRoom(guild.id, channel.id)))
         .sort((a, b) => a.rawPosition - b.rawPosition);
     const categories = new Map();
     for (const channel of voiceChannels) {

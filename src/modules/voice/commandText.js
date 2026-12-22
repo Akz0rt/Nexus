@@ -23,6 +23,7 @@ const FAILURE_TEXT = {
     member_not_found: 'нет на сервере',
     bot_cannot: 'боту не хватает прав',
     dm_closed: 'закрыты личные сообщения',
+    room_private: 'приватная комната — без кода туда нельзя',
     failed: 'ошибка Discord'
 };
 

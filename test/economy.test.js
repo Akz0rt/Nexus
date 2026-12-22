@@ -154,6 +154,28 @@ function voiceRules() {
     assert.deepStrictEqual(economy.earningVoiceMembers(guild).map(m => m.id).sort(), ['1', '2', '3', '6', '8', '9'], 'alone counts too; AFK channel, deafened and bots do not');
 }
 
+// In a private room you earn only in company: two or more who earn themselves
+function privateRoomRules() {
+    const RoomService = require('../src/modules/rooms/RoomService');
+    const original = RoomService.isPrivateRoom;
+    RoomService.isPrivateRoom = (guildId, channelId) => channelId.startsWith('room-');
+    try {
+        const guild = makeGuild();
+        const channel = (id, members) => {
+            guild.channels.cache.set(id, { id, type: ChannelType.GuildVoice, members: new Collection(members.map(m => [m.id, m])) });
+        };
+        const person = (id, voice = {}, bot = false) => ({ id, user: { bot }, voice });
+        channel('room-solo', [person('1'), person('bot', {}, true)]);
+        channel('room-deaf', [person('2'), person('3', { selfDeaf: true })]);
+        channel('room-duo', [person('4'), person('5')]);
+        channel('plain', [person('6')]);
+        assert.deepStrictEqual(economy.earningVoiceMembers(guild).map(m => m.id).sort(), ['4', '5', '6'],
+            'alone (or with a deafened second) in a private room earns nothing; alone in an ordinary channel still does');
+    } finally {
+        RoomService.isPrivateRoom = original;
+    }
+}
+
 async function messagesAndLevelUps() {
     const guild = makeGuild();
     const member = makeMember(guild, C, {});
@@ -247,6 +269,7 @@ function settingsChecks() {
     await credits();
     await adjustments();
     voiceRules();
+    privateRoomRules();
     await voiceStats();
     await messagesAndLevelUps();
     await leaving();

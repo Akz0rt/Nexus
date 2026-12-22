@@ -103,6 +103,25 @@ async function moves() {
     assert.strictEqual((await VoiceService.move(weakBot, ['a'], 'red', MOD, 'panel')).code, 'bot_missing_permission');
 }
 
+/** Nobody is pulled into a private room without its code; pulling out is fine */
+async function privateRooms() {
+    setup();
+    const guild = world();
+    VoiceService.roomAccess = (guildId, channelId, userId) => (channelId === 'red' ? userId === 'a' : null);
+    try {
+        const result = await VoiceService.move(guild, ['a', 'b'], 'red', MOD, 'panel');
+        assert.ok(result.ok);
+        assert.deepStrictEqual(result.done, ['a']);
+        assert.deepStrictEqual(result.failed.map(f => [f.userId, f.code]), [['b', 'room_private']]);
+        assert.strictEqual(guild.members.cache.get('b').voice.channelId, 'lobby');
+        const out = await VoiceService.move(guild, ['a'], 'blue', MOD, 'panel');
+        assert.deepStrictEqual(out.done, ['a'], 'out of the room is fine');
+        assert.match(describeBulk({ ok: true, done: [], failed: [{ userId: 'b', name: 'B', code: 'room_private' }] }, 'перенесены'), /без кода/);
+    } finally {
+        VoiceService.roomAccess = null;
+    }
+}
+
 async function hierarchy() {
     const guild = world();
     const mod = guild.members.cache.get('mod');
@@ -295,6 +314,7 @@ function panelAccess() {
 
 async function run() {
     await moves();
+    await privateRooms();
     await hierarchy();
     await muteDeafenDisconnect();
     await muteChannel();

@@ -124,6 +124,23 @@ async function run() {
         assert.deepStrictEqual((await call('GET', '/roles/assignable')).body.items, []);
         assert.strictEqual((await call('POST', '/roles/bulk', { userIds: [A_ID], roleId: '5', add: true })).status, 403);
 
+        // A private room: the mod can't see it in Discord, but the board shows it, marked
+        const RoomService = require('../src/modules/rooms/RoomService');
+        const ROOM_ID = '400000000000000010';
+        makeChannel(guild, { id: ROOM_ID, name: '🔒 Рейд', parentId: CAT_ID, position: 6 });
+        guild.channels.cache.get(ROOM_ID).permissionsFor = member => ({ has: flag => member.id === 'bot' || flag !== PermissionFlagsBits.ViewChannel });
+        const originalPrivate = RoomService.isPrivateRoom;
+        RoomService.isPrivateRoom = (guildId, channelId) => channelId === ROOM_ID;
+        try {
+            const withRoom = await call('GET', '/voice');
+            const room = withRoom.body.categories.flatMap(c => c.channels).find(c => c.id === ROOM_ID);
+            assert.ok(room, 'private room on the board');
+            assert.strictEqual(room.privateRoom, true);
+            assert.strictEqual(withRoom.body.categories.flatMap(c => c.channels).find(c => c.id === LOBBY_ID).privateRoom, false);
+            assert.ok(!withRoom.body.categories.flatMap(c => c.channels).some(c => c.name === 'Админская'), 'other hidden channels stay hidden');
+        } finally {
+            RoomService.isPrivateRoom = originalPrivate;
+        }
         console.log('PASS: voice API');
     } finally {
         server.close();

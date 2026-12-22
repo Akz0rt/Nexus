@@ -3,6 +3,7 @@ const { ChannelType, EmbedBuilder, Events, MessageFlags } = require('discord.js'
 const GuildSettingsService = require('../../services/GuildSettingsService');
 const VoiceActivityService = require('../../services/VoiceActivityService');
 const { mapLimit } = require('../../services/RoleService');
+const RoomService = require('../rooms/RoomService');
 const EconomyService = require('./EconomyService');
 const PersonalRoleService = require('./PersonalRoleService');
 const games = require('./games');
@@ -21,13 +22,21 @@ const VOICE_TYPES = new Set([ChannelType.GuildVoice, ChannelType.GuildStageVoice
 
 const lastMessageCredit = new Map(); // guildId:userId -> ms
 
-/** Who earns for this minute in voice: not in the AFK channel and not deafened. */
+// A private room pays only in company, so a locked room is no solo farm
+const PRIVATE_ROOM_MIN_EARNERS = 2;
+
+/**
+ * Who earns for this minute in voice: not in the AFK channel and not deafened; in a
+ * private room only when at least two people there earn.
+ */
 function earningVoiceMembers(guild) {
     const earning = [];
     for (const channel of guild.channels.cache.values()) {
         if (!VOICE_TYPES.has(channel.type) || channel.id === guild.afkChannelId) continue;
-        earning.push(...[...channel.members.values()].filter(member =>
-            !member.user.bot && !member.voice?.selfDeaf && !member.voice?.serverDeaf));
+        const here = [...channel.members.values()].filter(member =>
+            !member.user.bot && !member.voice?.selfDeaf && !member.voice?.serverDeaf);
+        if (here.length < PRIVATE_ROOM_MIN_EARNERS && RoomService.isPrivateRoom(guild.id, channel.id)) continue;
+        earning.push(...here);
     }
     return earning;
 }

@@ -138,6 +138,9 @@ class VoiceService {
         this.renames = new Map(); // channelId -> [timestamps]
         this.lastSplit = new Map(); // guildId -> { sourceChannelId, targetChannelIds }
         this.since = new Map(); // "guildId:userId" -> when they entered their current channel
+        // (guildId, channelId, userId) => true | false | null — set by the private rooms module:
+        // false means a private room this member has no code for
+        this.roomAccess = null;
     }
 
     /** Remember when a member entered a channel (unknown for those already in voice at startup). */
@@ -213,6 +216,8 @@ class VoiceService {
             const from = member.voice?.channelId || null;
             if (!from) return { userId, name: member.displayName, code: 'not_in_voice' };
             if (from === channelId) return { userId, name: member.displayName, from, to: channelId, skipped: true };
+            // Nobody is pulled into a private room without its code (pulling out is fine)
+            if (this.roomAccess?.(guild.id, channelId, userId) === false) return { userId, name: member.displayName, code: 'room_private' };
             try {
                 await member.voice.setChannel(channelId, reason);
                 return { userId, name: member.displayName, from, to: channelId };
